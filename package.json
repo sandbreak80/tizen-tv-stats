@@ -1,0 +1,11 @@
+{
+  "name": "tizen-tv-stats",
+  "appName": "TV Stats",
+  "version": "1.0.0",
+  "description": "Serves the TV's CPU, memory and Wi-Fi stats as JSON on port 8099 for Home Assistant.",
+  "packageType": "app",
+  "appPath": "app/index.html",
+  "serviceFile": "service.js",
+  "keys": [],
+  "license": "MIT"
+}
