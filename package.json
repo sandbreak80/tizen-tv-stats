@@ -1,7 +1,7 @@
 {
   "name": "tizen-tv-stats",
   "appName": "TV Stats",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "TizenBrew module that serves a Samsung TV's CPU, memory, Wi-Fi and network stats as JSON for Home Assistant.",
   "packageType": "app",
   "appPath": "app/index.html",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0 (2026-12-03)
+- `GET /jellyfin` finds a Jellyfin server on the TV's own /24 (port 8096) and redirects to its web app. `GET /jellyfin/server` shows what it found.
+- Adds the companion module `gh/sandbreak80/tizen-jellyfin-lan` to TizenBrew's module list. That module opens `/jellyfin` and starts Quick Connect on the sign-in page.
+
 ## 1.1.1 (2026-12-03)
 - New fields: `tizenbrew_modules` (modules installed in TizenBrew) and `tizenbrew_autolaunch_module`.
 

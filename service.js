@@ -18,7 +18,7 @@ var __tvStatsGlobal = this;
     var fs = require('fs');
     var vm = require('vm');
 
-    var VERSION = '1.1.1';
+    var VERSION = '1.2.0';
     var REPO = 'sandbreak80/tizen-tv-stats';
     var ENV = (typeof process !== 'undefined' && process.env) || {};   // overrides are for tests only
     var PORT = parseInt(ENV.TV_STATS_PORT, 10) || 8099;
@@ -28,6 +28,8 @@ var __tvStatsGlobal = this;
     var CONFIG = ENV.TV_STATS_CONFIG || '/home/owner/share/tizenbrewConfig.json';
     var UPDATE_BASE = ENV.TV_STATS_UPDATE_BASE || ('https://cdn.jsdelivr.net/gh/' + REPO);
     var TOP_N = 5;
+    var JELLYFIN_MODULE = 'gh/sandbreak80/tizen-jellyfin-lan';   // companion module, registered below
+    var JELLYFIN_PORT = parseInt(ENV.TV_STATS_JELLYFIN_PORT, 10) || 8096;
 
     var stats = { version: VERSION, started: new Date().toISOString(), errors: {} };
     var timers = [];
@@ -83,20 +85,105 @@ var __tvStatsGlobal = this;
                 var n = String(list[i]).replace(/^(npm|gh)\//, '');
                 if (n && out.indexOf(n) < 0) out.push(n);
             }
-            var self = null, mods = cfg.modules || [];
+            var mods = cfg.modules || [], changed = false;
+            if (mods.indexOf(JELLYFIN_MODULE) < 0) { mods.push(JELLYFIN_MODULE); cfg.modules = mods; changed = true; }
+            var self = null;
             for (var j = 0; j < mods.length; j++) {
                 if (String(mods[j]).indexOf(REPO) >= 0) self = String(mods[j]).replace(/^(npm|gh)\//, '');
             }
             stats.tizenbrew_modules = mods;
             stats.tizenbrew_autolaunch_module = cfg.autoLaunchModule || null;
-            if (!self) return;
-            if (out.indexOf(self) < 0) out.push(self);
-            if (JSON.stringify(out) !== JSON.stringify(cfg.autoLaunchServiceList)) {
+            if (self && out.indexOf(self) < 0) out.push(self);
+            if (self && JSON.stringify(out) !== JSON.stringify(cfg.autoLaunchServiceList)) {
                 cfg.autoLaunchServiceList = out;
-                fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 4));
+                changed = true;
             }
+            if (changed) fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 4));
             stats.autostart = out;
         });
+    }
+
+    // ---------- Jellyfin server finder ----------
+    // Jellyfin's TV web clients can't send its UDP discovery broadcast, so look for a server the
+    // other way: ask every address on the TV's own /24 for Jellyfin's public info page on :8096.
+    // GET /jellyfin redirects to the server's web app (the companion TizenBrew module opens it).
+    var jf = { url: null, name: null, scanning: false, waiters: [], scanned: null };
+
+    function localSubnets() {
+        var out = [], ifs = os.networkInterfaces();
+        Object.keys(ifs).forEach(function (n) {
+            (ifs[n] || []).forEach(function (a) {
+                if (a.family === 'IPv4' && !a.internal && /^(10|172|192)\./.test(a.address)) {
+                    var base = a.address.split('.').slice(0, 3).join('.');
+                    if (out.indexOf(base) < 0) out.push(base);
+                }
+            });
+        });
+        if (!out.length) out = ['192.168.1', '192.168.0'];   // interface list unavailable: try the usual home subnets
+        return out;
+    }
+
+    function probeJellyfin(host, cb) {
+        var done = false;
+        function finish(r) { if (!done) { done = true; cb(r); } }
+        var req = http.get({ host: host, port: JELLYFIN_PORT, path: '/System/Info/Public' }, function (res) {
+            var body = '';
+            res.on('data', function (c) { if (body.length < 8192) body += c; });
+            res.on('end', function () {
+                try {
+                    var j = JSON.parse(body);
+                    if (j && j.Id && /jellyfin/i.test(j.ProductName || 'Jellyfin')) {
+                        return finish({ url: 'http://' + host + ':' + JELLYFIN_PORT, name: j.ServerName || host });
+                    }
+                } catch (e) { /* not Jellyfin */ }
+                finish(null);
+            });
+        });
+        req.on('error', function () { finish(null); });
+        req.setTimeout(1500, function () { req.abort(); finish(null); });
+    }
+
+    function findJellyfin(cb) {
+        jf.waiters.push(cb);
+        if (jf.scanning) return;
+        jf.scanning = true;
+        function reply() {
+            jf.scanning = false; jf.scanned = new Date().toISOString();
+            stats.jellyfin_server = jf.url; stats.jellyfin_server_name = jf.name;
+            var w = jf.waiters; jf.waiters = [];
+            for (var i = 0; i < w.length; i++) w[i](jf.url);
+        }
+        // A known server that still answers wins.
+        if (jf.url) {
+            return probeJellyfin(jf.url.replace(/^http:\/\//, '').split(':')[0], function (r) {
+                if (r) return reply();
+                jf.url = null; jf.scanning = false; var w = jf.waiters; jf.waiters = [];
+                for (var i = 0; i < w.length; i++) findJellyfin(w[i]);
+            });
+        }
+        var hosts = [];
+        localSubnets().forEach(function (b) { for (var i = 1; i < 255; i++) hosts.push(b + '.' + i); });
+        var next = 0, active = 0, found = false;
+        function pump() {
+            if (found) return;
+            if (next >= hosts.length && active === 0) return reply();
+            while (active < 48 && next < hosts.length) {
+                active++;
+                probeJellyfin(hosts[next++], function (r) {
+                    active--;
+                    if (r && !found) { found = true; jf.url = r.url; jf.name = r.name; return reply(); }
+                    pump();
+                });
+            }
+        }
+        pump();
+    }
+
+    function sendJellyfinPage(res) {
+        res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store', 'Connection': 'close' });
+        res.end('<!DOCTYPE html><html><head><meta http-equiv="refresh" content="5"></head>' +
+            '<body style="background:#101010;color:#ddd;font:32px sans-serif;text-align:center;padding-top:20%">' +
+            'Looking for a Jellyfin server on this network&hellip;</body></html>');
     }
 
     // ---------- fast sample (every 10 s) ----------
@@ -353,6 +440,16 @@ var __tvStatsGlobal = this;
     function handle(req, res) {
         var path = (req.url || '/').split('?')[0];
         if (path === '/stats' || path === '/') return send(res, 200, stats);
+        if (path === '/jellyfin') {
+            return findJellyfin(function (url) {
+                if (!url) return sendJellyfinPage(res);
+                res.writeHead(302, { 'Location': url + '/web/index.html', 'Cache-Control': 'no-store', 'Connection': 'close' });
+                res.end();
+            });
+        }
+        if (path === '/jellyfin/server') {
+            return findJellyfin(function (url) { send(res, 200, { url: url, name: jf.name, scanned: jf.scanned }); });
+        }
         if (path === '/update' && req.method === 'POST') {
             // Only ever runs this repo's newest tagged release; nothing can be sent in.
             return checkForUpdate(function (err, updated) {
@@ -364,11 +461,12 @@ var __tvStatsGlobal = this;
                 });
             });
         }
-        send(res, 404, { error: 'not found', endpoints: ['GET /stats', 'POST /update'] });
+        send(res, 404, { error: 'not found', endpoints: ['GET /stats', 'GET /jellyfin', 'GET /jellyfin/server', 'POST /update'] });
     }
 
     function start() {
         ensureAutostart();
+        findJellyfin(function () {});
         sampleFast();
         sampleTizenSlow();
         timers.push(setInterval(sampleFast, SAMPLE_MS));
