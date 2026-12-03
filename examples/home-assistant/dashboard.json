@@ -1,0 +1,353 @@
+{
+  "title": "Samsung TV",
+  "views": [
+    {
+      "title": "Samsung TV",
+      "path": "stats",
+      "type": "sections",
+      "max_columns": 4,
+      "sections": [
+        {
+          "type": "grid",
+          "cards": [
+            {
+              "type": "heading",
+              "heading": "Right now",
+              "icon": "mdi:television"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_cpu",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "CPU"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_memory_available",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Memory free"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_wi_fi_signal",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Wi-Fi signal"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_download",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Download"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_top_process",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Busiest process"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_uptime",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Awake for"
+            }
+          ]
+        },
+        {
+          "type": "grid",
+          "cards": [
+            {
+              "type": "heading",
+              "heading": "CPU and memory",
+              "icon": "mdi:cpu-64-bit"
+            },
+            {
+              "type": "gauge",
+              "entity": "sensor.samsung_tv_cpu",
+              "name": "CPU",
+              "min": 0,
+              "max": 100,
+              "severity": {
+                "green": 0,
+                "yellow": 60,
+                "red": 85
+              },
+              "grid_options": {
+                "columns": 6
+              }
+            },
+            {
+              "type": "gauge",
+              "entity": "sensor.samsung_tv_memory_used",
+              "name": "Memory used",
+              "min": 0,
+              "max": 100,
+              "severity": {
+                "green": 0,
+                "yellow": 80,
+                "red": 92
+              },
+              "grid_options": {
+                "columns": 6
+              }
+            },
+            {
+              "type": "history-graph",
+              "title": "CPU %",
+              "hours_to_show": 24,
+              "entities": [
+                {
+                  "entity": "sensor.samsung_tv_cpu"
+                }
+              ],
+              "grid_options": {
+                "columns": 12
+              }
+            },
+            {
+              "type": "history-graph",
+              "title": "Memory free (MB)",
+              "hours_to_show": 24,
+              "entities": [
+                {
+                  "entity": "sensor.samsung_tv_memory_available"
+                }
+              ],
+              "grid_options": {
+                "columns": 12
+              }
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_load_1m",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Load (1 min)"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_cpu_clock",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "CPU clock"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_processes",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Processes"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_running_apps",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Running apps"
+            }
+          ]
+        },
+        {
+          "type": "grid",
+          "cards": [
+            {
+              "type": "heading",
+              "heading": "Wi-Fi and network",
+              "icon": "mdi:wifi"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_wi_fi_signal",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Signal"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_wi_fi_snr",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Signal-to-noise"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_wi_fi_noise",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Noise"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_wi_fi_link_quality",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Link quality"
+            },
+            {
+              "type": "history-graph",
+              "title": "Signal (dBm)",
+              "hours_to_show": 24,
+              "entities": [
+                {
+                  "entity": "sensor.samsung_tv_wi_fi_signal"
+                }
+              ],
+              "grid_options": {
+                "columns": 12
+              }
+            },
+            {
+              "type": "history-graph",
+              "title": "Throughput (Mbit/s)",
+              "hours_to_show": 24,
+              "entities": [
+                {
+                  "entity": "sensor.samsung_tv_download"
+                },
+                {
+                  "entity": "sensor.samsung_tv_upload"
+                }
+              ],
+              "grid_options": {
+                "columns": 12
+              }
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_data_received",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Received since boot"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_upload",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Upload"
+            }
+          ]
+        },
+        {
+          "type": "grid",
+          "cards": [
+            {
+              "type": "heading",
+              "heading": "System",
+              "icon": "mdi:information-outline"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_storage_free",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Storage free"
+            },
+            {
+              "type": "tile",
+              "entity": "sensor.samsung_tv_stats_service_memory",
+              "grid_options": {
+                "columns": 6
+              },
+              "name": "Stats service memory"
+            },
+            {
+              "type": "entities",
+              "title": "Details",
+              "entities": [
+                {
+                  "entity": "sensor.samsung_tv_tv_stats",
+                  "name": "TV Stats version"
+                },
+                {
+                  "type": "attribute",
+                  "entity": "sensor.samsung_tv_tv_stats",
+                  "attribute": "latest_version",
+                  "name": "Newest release"
+                },
+                {
+                  "type": "attribute",
+                  "entity": "sensor.samsung_tv_tv_stats",
+                  "attribute": "model",
+                  "name": "Model"
+                },
+                {
+                  "type": "attribute",
+                  "entity": "sensor.samsung_tv_tv_stats",
+                  "attribute": "tizen_version",
+                  "name": "Tizen"
+                },
+                {
+                  "type": "attribute",
+                  "entity": "sensor.samsung_tv_tv_stats",
+                  "attribute": "build",
+                  "name": "Firmware build"
+                },
+                {
+                  "type": "attribute",
+                  "entity": "sensor.samsung_tv_tv_stats",
+                  "attribute": "wifi_ssid",
+                  "name": "Wi-Fi network"
+                },
+                {
+                  "type": "attribute",
+                  "entity": "sensor.samsung_tv_tv_stats",
+                  "attribute": "display_resolution",
+                  "name": "Resolution"
+                },
+                {
+                  "type": "attribute",
+                  "entity": "sensor.samsung_tv_tv_stats",
+                  "attribute": "started",
+                  "name": "Service started"
+                }
+              ],
+              "grid_options": {
+                "columns": 12
+              }
+            },
+            {
+              "type": "markdown",
+              "title": "Busiest processes",
+              "grid_options": {
+                "columns": 12
+              },
+              "content": "{% set p = state_attr('sensor.samsung_tv_top_process', 'top_processes') or [] %}{% for x in p %}- **{{ x.name }}**: {{ x.cpu_percent }} % CPU, {{ x.rss_mb }} MB\n{% else %}No data yet.{% endfor %}"
+            },
+            {
+              "type": "markdown",
+              "title": "Not available on this TV",
+              "grid_options": {
+                "columns": 12
+              },
+              "content": "{% set e = state_attr('sensor.samsung_tv_tv_stats', 'errors') or {} %}{% for k, v in e.items() %}- `{{ k }}`: {{ v }}\n{% else %}Every stat is available.{% endfor %}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

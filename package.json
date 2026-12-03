@@ -1,11 +1,30 @@
 {
   "name": "tizen-tv-stats",
   "appName": "TV Stats",
-  "version": "1.0.0",
-  "description": "Serves the TV's CPU, memory and Wi-Fi stats as JSON on port 8099 for Home Assistant.",
+  "version": "1.1.0",
+  "description": "TizenBrew module that serves a Samsung TV's CPU, memory, Wi-Fi and network stats as JSON for Home Assistant.",
   "packageType": "app",
   "appPath": "app/index.html",
   "serviceFile": "service.js",
   "keys": [],
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": [
+    "tizenbrew",
+    "tizen",
+    "samsung",
+    "smart-tv",
+    "home-assistant",
+    "monitoring"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sandbreak80/tizen-tv-stats"
+  },
+  "homepage": "https://github.com/sandbreak80/tizen-tv-stats#readme",
+  "scripts": {
+    "test": "node test/run.js"
+  },
+  "devDependencies": {
+    "acorn": "8.14.0"
+  }
 }

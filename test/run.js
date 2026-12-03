@@ -1,0 +1,144 @@
+// Runs service.js the way TizenBrew 2.0.5 does (utils/serviceLauncher.js): copy Node's globals into
+// a sandbox, add require/tizen/module, and vm.runInContext. Then checks the HTTP output, the
+// autolaunch repair, and self-update. Usage: node test/run.js
+'use strict';
+const vm = require('vm');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const assert = require('assert');
+const acorn = require('acorn');
+
+const ROOT = path.join(__dirname, '..');
+const SOURCE = fs.readFileSync(path.join(ROOT, 'service.js'), 'utf8');
+const PORT = 18099;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-stats-'));
+const CONFIG = path.join(tmp, 'tizenbrewConfig.json');
+
+function log(msg) { console.log('ok - ' + msg); }
+
+// 1. ES5 only: Tizen 3.0 TVs run Node 4.4.3, and the TV page runs on Chromium 47.
+acorn.parse(SOURCE, { ecmaVersion: 5 });
+const page = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf8');
+acorn.parse(page.split('<script>')[1].split('</script>')[0], { ecmaVersion: 5 });
+log('service.js and the TV page parse as ES5');
+
+const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+assert.ok(SOURCE.indexOf("var VERSION = '" + pkg.version + "'") >= 0, 'VERSION in service.js must match package.json');
+assert.strictEqual(pkg.packageType, 'app');
+assert.ok(fs.existsSync(path.join(ROOT, pkg.appPath)), 'appPath exists');
+assert.ok(fs.existsSync(path.join(ROOT, pkg.serviceFile)), 'serviceFile exists');
+log('package.json matches TizenBrew module format and service version ' + pkg.version);
+
+// 2. A config as TizenBrew 2.0.5 leaves it after Settings > service autolaunch (a string).
+fs.writeFileSync(CONFIG, JSON.stringify({
+  modules: ['npm/@foxreis/tizentube', 'gh/sandbreak80/tizen-tv-stats'],
+  autoLaunchServiceList: 'npm/@foxreis/tizentube',
+  autoLaunchModule: ''
+}));
+
+// 3. Fake tizen API with the shapes Samsung documents.
+const tizen = {
+  systeminfo: {
+    getPropertyValue(name, ok, err) {
+      const v = {
+        CPU: { load: 0.25 },
+        WIFI_NETWORK: { status: 'ON', ssid: 'TestNet', ipAddress: '10.0.0.5', signalStrength: 0.8 },
+        NETWORK: { networkType: 'WIFI' },
+        BUILD: { model: 'UN58MU6100', buildVersion: 'TEST-BUILD' },
+        STORAGE: { units: [{ type: 'INTERNAL', capacity: 4e9, availableCapacity: 1e9 }] },
+        DISPLAY: { resolutionWidth: 1920, resolutionHeight: 1080 },
+        VIDEOSOURCE: { connected: [{ type: 'HDMI', number: 1 }] }
+      }[name];
+      setTimeout(() => (v ? ok(v) : err({ name: 'NotSupportedError', message: name + ' not supported' })), 1);
+    },
+    getAvailableMemory() { return 300 * 1048576; },
+    getTotalMemory() { return 1295 * 1048576; },
+    getCapability() { return '3.0'; }
+  },
+  application: { getAppsContext(ok) { setTimeout(() => ok([{ appId: 'a.one' }, { appId: 'b.two' }]), 1); } }
+};
+
+// 4. A local stand-in for jsDelivr that offers a newer release.
+const NEXT = '9.9.9';
+const nextSource = SOURCE.replace(/var VERSION = '[^']+'/, "var VERSION = '" + NEXT + "'");
+const cdn = http.createServer((req, res) => {
+  if (req.url === '/repo@latest/package.json') return res.end(JSON.stringify({ version: NEXT }));
+  if (req.url === '/repo@' + NEXT + '/service.js') return res.end(nextSource);
+  res.statusCode = 404; res.end();
+});
+
+process.env.TV_STATS_PORT = String(PORT);
+process.env.TV_STATS_CONFIG = CONFIG;
+
+function get(p, method) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: p, method: method || 'GET' }, (res) => {
+      let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(b) }));
+    });
+    req.on('error', reject); req.end();
+  });
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+cdn.listen(0, '127.0.0.1', async () => {
+  process.env.TV_STATS_UPDATE_BASE = 'http://127.0.0.1:' + cdn.address().port + '/repo';
+  try {
+    // Same sandbox recipe as TizenBrew's serviceLauncher.js.
+    const sandbox = {};
+    Object.getOwnPropertyNames(global).forEach((p) => {
+      if (['services', 'module', 'global', 'inDebug', 'currentClient', 'currentModule'].indexOf(p) >= 0) return;
+      sandbox[p] = global[p];
+    });
+    sandbox.require = require;
+    sandbox.tizen = tizen;
+    sandbox.module = { exports: {} };
+    vm.runInContext(SOURCE, vm.createContext(sandbox));
+
+    await wait(10500);   // one full fast-sample interval, so rates are computed
+    let r = await get('/stats');
+    const s = r.body;
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(s.version, pkg.version);
+    for (const k of ['cpu_percent', 'cpu_cores', 'load_1m', 'uptime_s', 'service_rss_mb',
+                     'tizen_cpu_load_percent', 'tizen_mem_available_mb', 'wifi_signal_percent']) {
+      assert.strictEqual(typeof s[k], 'number', k + ' is a number');
+    }
+    assert.strictEqual(s.wifi_ssid, 'TestNet');
+    assert.strictEqual(s.storage_free_mb, 954);
+    assert.deepStrictEqual(s.video_sources_connected, ['HDMI1']);
+    assert.strictEqual(s.running_app_count, 2);
+    assert.strictEqual(s.display_resolution, '1920x1080');
+    if (process.platform === 'linux') {
+      for (const k of ['mem_available_mb', 'net_rx_mbps', 'process_count']) assert.strictEqual(typeof s[k], 'number', k + ' is a number on Linux');
+    }
+    log('GET /stats returns ' + Object.keys(s).length + ' fields; errors: ' + JSON.stringify(Object.keys(s.errors)));
+
+    const cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+    assert.deepStrictEqual(cfg.autoLaunchServiceList, ['@foxreis/tizentube', 'sandbreak80/tizen-tv-stats']);
+    log('service autolaunch setting repaired into a list, keeping the existing entry');
+
+    r = await get('/nope');
+    assert.strictEqual(r.status, 404);
+    log('unknown paths return 404');
+
+    r = await get('/update', 'POST');
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.updating, true);
+    await wait(1500);
+    r = await get('/stats');
+    assert.strictEqual(r.body.version, NEXT);
+    log('POST /update replaced ' + pkg.version + ' with ' + NEXT + ' on the same port');
+
+    r = await get('/update', 'POST');
+    assert.strictEqual(r.body.updating, false);
+    log('no update when already on the newest release');
+
+    console.log('all tests passed');
+    process.exit(0);
+  } catch (e) {
+    console.error('FAILED:', e && e.stack || e);
+    process.exit(1);
+  }
+});

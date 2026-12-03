@@ -1,0 +1,162 @@
+# Home Assistant package for the TV Stats TizenBrew module.
+# 1. Put this file in <config>/packages/ (enable packages: homeassistant: packages: !include_dir_named packages).
+# 2. Replace 192.168.1.50 with your TV's IP (give the TV a DHCP reservation).
+# 3. Settings > Developer tools > YAML > check configuration, then reload 'REST entities'.
+# Sensors go unavailable while the TV is off or the service isn't running.
+rest:
+  - resource: "http://192.168.1.50:8099/stats"
+    scan_interval: 30
+    timeout: 5
+    sensor:
+      - name: "Samsung TV CPU"
+        unique_id: samsung_tv_stats_cpu_percent
+        availability: "{{ value_json is mapping and value_json.get('cpu_percent') is number }}"
+        value_template: "{{ value_json.get('cpu_percent') }}"
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:cpu-64-bit
+      - name: "Samsung TV CPU clock"
+        unique_id: samsung_tv_stats_cpu_mhz
+        availability: "{{ value_json is mapping and value_json.get('cpu_mhz') is number }}"
+        value_template: "{{ value_json.get('cpu_mhz') }}"
+        unit_of_measurement: "MHz"
+        device_class: frequency
+        state_class: measurement
+        icon: mdi:speedometer
+      - name: "Samsung TV Load 1m"
+        unique_id: samsung_tv_stats_load_1m
+        availability: "{{ value_json is mapping and value_json.get('load_1m') is number }}"
+        value_template: "{{ value_json.get('load_1m') }}"
+        state_class: measurement
+        icon: mdi:gauge
+      - name: "Samsung TV Memory available"
+        unique_id: samsung_tv_stats_mem_available_mb
+        availability: "{{ value_json is mapping and value_json.get('mem_available_mb') is number }}"
+        value_template: "{{ value_json.get('mem_available_mb') }}"
+        unit_of_measurement: "MB"
+        device_class: data_size
+        state_class: measurement
+        icon: mdi:memory
+      - name: "Samsung TV Memory used"
+        unique_id: samsung_tv_stats_mem_used_percent
+        availability: "{{ value_json is mapping and value_json.get('mem_used_percent') is number }}"
+        value_template: "{{ value_json.get('mem_used_percent') }}"
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:memory
+      - name: "Samsung TV Wi-Fi signal"
+        unique_id: samsung_tv_stats_wifi_signal_dbm
+        availability: "{{ value_json is mapping and value_json.get('wifi_signal_dbm') is number }}"
+        value_template: "{{ value_json.get('wifi_signal_dbm') }}"
+        unit_of_measurement: "dBm"
+        device_class: signal_strength
+        state_class: measurement
+      - name: "Samsung TV Wi-Fi noise"
+        unique_id: samsung_tv_stats_wifi_noise_dbm
+        availability: "{{ value_json is mapping and value_json.get('wifi_noise_dbm') is number }}"
+        value_template: "{{ value_json.get('wifi_noise_dbm') }}"
+        unit_of_measurement: "dBm"
+        device_class: signal_strength
+        state_class: measurement
+        icon: mdi:wifi-strength-alert-outline
+      - name: "Samsung TV Wi-Fi SNR"
+        unique_id: samsung_tv_stats_wifi_snr_db
+        availability: "{{ value_json is mapping and value_json.get('wifi_snr_db') is number }}"
+        value_template: "{{ value_json.get('wifi_snr_db') }}"
+        unit_of_measurement: "dB"
+        state_class: measurement
+        icon: mdi:wifi-check
+      - name: "Samsung TV Wi-Fi link quality"
+        unique_id: samsung_tv_stats_wifi_link_quality
+        availability: "{{ value_json is mapping and value_json.get('wifi_link_quality') is number }}"
+        value_template: "{{ value_json.get('wifi_link_quality') }}"
+        state_class: measurement
+        icon: mdi:wifi
+      - name: "Samsung TV Download"
+        unique_id: samsung_tv_stats_net_rx_mbps
+        availability: "{{ value_json is mapping and value_json.get('net_rx_mbps') is number }}"
+        value_template: "{{ value_json.get('net_rx_mbps') }}"
+        unit_of_measurement: "Mbit/s"
+        device_class: data_rate
+        state_class: measurement
+        icon: mdi:download-network
+      - name: "Samsung TV Upload"
+        unique_id: samsung_tv_stats_net_tx_mbps
+        availability: "{{ value_json is mapping and value_json.get('net_tx_mbps') is number }}"
+        value_template: "{{ value_json.get('net_tx_mbps') }}"
+        unit_of_measurement: "Mbit/s"
+        device_class: data_rate
+        state_class: measurement
+        icon: mdi:upload-network
+      - name: "Samsung TV Data received"
+        unique_id: samsung_tv_stats_net_rx_total_mb
+        availability: "{{ value_json is mapping and value_json.get('net_rx_total_mb') is number }}"
+        value_template: "{{ value_json.get('net_rx_total_mb') }}"
+        unit_of_measurement: "MB"
+        device_class: data_size
+        state_class: total_increasing
+        icon: mdi:download
+      - name: "Samsung TV Storage free"
+        unique_id: samsung_tv_stats_storage_free_mb
+        availability: "{{ value_json is mapping and value_json.get('storage_free_mb') is number }}"
+        value_template: "{{ value_json.get('storage_free_mb') }}"
+        unit_of_measurement: "MB"
+        device_class: data_size
+        state_class: measurement
+        icon: mdi:harddisk
+      - name: "Samsung TV Running apps"
+        unique_id: samsung_tv_stats_running_app_count
+        availability: "{{ value_json is mapping and value_json.get('running_app_count') is number }}"
+        value_template: "{{ value_json.get('running_app_count') }}"
+        state_class: measurement
+        icon: mdi:apps
+      - name: "Samsung TV Processes"
+        unique_id: samsung_tv_stats_process_count
+        availability: "{{ value_json is mapping and value_json.get('process_count') is number }}"
+        value_template: "{{ value_json.get('process_count') }}"
+        state_class: measurement
+        icon: mdi:format-list-numbered
+      - name: "Samsung TV Uptime"
+        unique_id: samsung_tv_stats_uptime_s
+        availability: "{{ value_json is mapping and value_json.get('uptime_s') is number }}"
+        value_template: "{{ value_json.get('uptime_s') }}"
+        unit_of_measurement: "s"
+        device_class: duration
+      - name: "Samsung TV Stats service memory"
+        unique_id: samsung_tv_stats_service_rss_mb
+        availability: "{{ value_json is mapping and value_json.get('service_rss_mb') is number }}"
+        value_template: "{{ value_json.get('service_rss_mb') }}"
+        unit_of_measurement: "MB"
+        device_class: data_size
+        state_class: measurement
+        icon: mdi:memory
+      - name: "Samsung TV Top process"
+        unique_id: samsung_tv_stats_top_process
+        availability: "{{ value_json is mapping and value_json.get('top_process') is string }}"
+        value_template: "{{ value_json.get('top_process') }}"
+        icon: mdi:chart-bar
+        json_attributes:
+          - top_processes
+      - name: "Samsung TV TV Stats"
+        unique_id: samsung_tv_stats_info
+        availability: "{{ value_json is mapping and value_json.get('version') is string }}"
+        value_template: "{{ value_json.get('version') }}"
+        icon: mdi:television-guide
+        json_attributes:
+          - latest_version
+          - started
+          - updated
+          - errors
+          - model
+          - build
+          - tizen_version
+          - wifi_ssid
+          - wifi_status
+          - network_type
+          - display_resolution
+          - video_sources_connected
+          - running_apps
+          - mem_total_mb
+          - storage_total_mb
+          - cpu_cores
+          - autostart

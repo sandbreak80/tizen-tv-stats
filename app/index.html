@@ -5,31 +5,54 @@
 <title>TV Stats</title>
 <style>
   body { margin: 0; background: #0b1020; color: #e6e9f2; font-family: sans-serif; }
-  h1 { font-size: 48px; margin: 60px 80px 20px; font-weight: 600; }
-  p.note { margin: 0 80px 30px; font-size: 24px; color: #9aa3b8; }
-  table { margin: 0 80px; border-collapse: collapse; font-size: 30px; }
-  td { padding: 10px 40px 10px 0; border-bottom: 1px solid #222a40; }
-  td.k { color: #9aa3b8; }
+  .wrap { padding: 50px 80px; }
+  h1 { font-size: 44px; margin: 0 0 6px; font-weight: 600; }
+  .sub { font-size: 22px; color: #8d96ad; margin-bottom: 34px; }
+  .tiles { overflow: hidden; margin-bottom: 30px; }
+  .tile { float: left; width: 380px; height: 170px; margin: 0 24px 24px 0; padding: 22px 26px; box-sizing: border-box;
+          background: #151c33; border-radius: 18px; }
+  .tile .k { font-size: 22px; color: #8d96ad; }
+  .tile .v { font-size: 54px; font-weight: 600; margin-top: 10px; }
+  .tile .d { font-size: 20px; color: #8d96ad; margin-top: 8px; }
+  h2 { font-size: 28px; font-weight: 600; margin: 10px 0 14px; }
+  table { border-collapse: collapse; font-size: 22px; }
+  td { padding: 6px 36px 6px 0; border-bottom: 1px solid #222a40; }
+  td.k { color: #8d96ad; }
+  .err { color: #f0a868; }
 </style>
 </head>
 <body>
-<h1>TV Stats</h1>
-<p class="note">Home Assistant reads these from port 8099. Press Back to leave; the service keeps running.</p>
-<table id="t"><tr><td>Waiting for the service...</td></tr></table>
+<div class="wrap">
+  <h1>TV Stats</h1>
+  <div class="sub" id="sub">Waiting for the service on port 8099...</div>
+  <div class="tiles" id="tiles"></div>
+  <h2>Busiest processes</h2>
+  <table id="procs"></table>
+</div>
 <script>
 (function () {
-  var t = document.getElementById('t');
   function esc(s) { return String(s).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); }
-  function draw(d) {
-    var rows = '', k;
-    for (k in d) {
-      if (!d.hasOwnProperty(k)) continue;
-      var v = d[k];
-      if (typeof v === 'object') v = JSON.stringify(v);
-      rows += '<tr><td class="k">' + esc(k) + '</td><td>' + esc(v) + '</td></tr>';
-    }
-    t.innerHTML = rows;
+  function val(v, unit) { return (v === undefined || v === null) ? '-' : v + (unit || ''); }
+  function tile(k, v, d) { return '<div class="tile"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div><div class="d">' + esc(d || '') + '</div></div>'; }
+
+  function draw(s) {
+    var up = s.uptime_s ? Math.floor(s.uptime_s / 3600) + ' h ' + Math.floor((s.uptime_s % 3600) / 60) + ' min' : '-';
+    var errs = [], k;
+    for (k in s.errors) if (s.errors.hasOwnProperty(k)) errs.push(k);
+    document.getElementById('sub').innerHTML = esc((s.model || 'TV') + ' · Tizen ' + val(s.tizen_version) + ' · TV Stats ' + s.version +
+      ' · awake ' + up) + (errs.length ? ' · <span class="err">not available: ' + esc(errs.join(', ')) + '</span>' : '');
+    document.getElementById('tiles').innerHTML =
+      tile('CPU', val(s.cpu_percent, ' %'), val(s.cpu_cores) + ' cores · ' + val(s.cpu_mhz, ' MHz')) +
+      tile('Memory available', val(s.mem_available_mb, ' MB'), 'of ' + val(s.mem_total_mb, ' MB') + ' · ' + val(s.mem_used_percent, ' % used')) +
+      tile('Wi-Fi signal', val(s.wifi_signal_dbm, ' dBm'), val(s.wifi_ssid) + (s.wifi_snr_db !== undefined ? ' · SNR ' + s.wifi_snr_db + ' dB' : '')) +
+      tile('Download', val(s.net_rx_mbps, ' Mbit/s'), 'upload ' + val(s.net_tx_mbps, ' Mbit/s')) +
+      tile('Storage free', val(s.storage_free_mb, ' MB'), 'of ' + val(s.storage_total_mb, ' MB')) +
+      tile('Running apps', val(s.running_app_count), val(s.process_count) + ' processes');
+    var rows = '', p = s.top_processes || [];
+    for (var i = 0; i < p.length; i++) rows += '<tr><td>' + esc(p[i].name) + '</td><td class="k">' + p[i].cpu_percent + ' % CPU</td><td class="k">' + p[i].rss_mb + ' MB</td></tr>';
+    document.getElementById('procs').innerHTML = rows || '<tr><td class="k">Collecting...</td></tr>';
   }
+
   function poll() {
     var x = new XMLHttpRequest();
     x.open('GET', 'http://127.0.0.1:8099/stats');

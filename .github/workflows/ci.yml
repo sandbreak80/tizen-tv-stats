@@ -1,0 +1,20 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npm test
+      - name: Smoke test on Node 4.4.3 (the TV's runtime)
+        run: |
+          curl -sSfL https://nodejs.org/dist/v4.4.3/node-v4.4.3-linux-x64.tar.xz | tar xJ -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/node-v4.4.3-linux-x64/bin/node" test/node4.js

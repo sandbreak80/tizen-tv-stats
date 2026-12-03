@@ -1,42 +1,91 @@
-/* TV Stats service for TizenBrew. ES5 only: Tizen 3.0 TVs run Node 4.4.3.
- * GET http://<tv>:8099/stats returns JSON with CPU, memory, Wi-Fi and uptime. */
-(function () {
+/*
+ * TV Stats: a TizenBrew service module for Samsung Tizen TVs.
+ *
+ * Serves the TV's CPU, memory, Wi-Fi, network and app stats as JSON on port 8099:
+ *   GET http://<tv-ip>:8099/stats
+ *
+ * Runs inside TizenBrew's service (Node.js 4.4.3 on Tizen 3.0 TVs), so it is plain ES5.
+ * Each source is read on its own; one that the TV blocks is left out and explained in `errors`.
+ */
+var __tvStatsGlobal = this;
+
+(function (G) {
+    'use strict';
+
     var http = require('http');
+    var https = require('https');
     var os = require('os');
     var fs = require('fs');
+    var vm = require('vm');
 
-    var PORT = 8099;
-    var SAMPLE_MS = 10000;
-    var CONFIG = '/home/owner/share/tizenbrewConfig.json';
-    var SELF = 'tizen-tv-stats';
-    var VERSION = '1.0.0';
+    var VERSION = '1.1.0';
+    var REPO = 'sandbreak80/tizen-tv-stats';
+    var ENV = (typeof process !== 'undefined' && process.env) || {};   // overrides are for tests only
+    var PORT = parseInt(ENV.TV_STATS_PORT, 10) || 8099;
+    var SAMPLE_MS = 10000;                  // fast sample: CPU, memory, network, processes
+    var SLOW_MS = 60000;                    // slow sample: storage, apps, display, sources
+    var UPDATE_CHECK_MS = 6 * 3600 * 1000;  // self-update check
+    var CONFIG = ENV.TV_STATS_CONFIG || '/home/owner/share/tizenbrewConfig.json';
+    var UPDATE_BASE = ENV.TV_STATS_UPDATE_BASE || ('https://cdn.jsdelivr.net/gh/' + REPO);
+    var TOP_N = 5;
 
     var stats = { version: VERSION, started: new Date().toISOString(), errors: {} };
-    var lastCpu = null;
+    var timers = [];
+    var server = null;
+    var sockets = [];
+    var updating = false;
+    var prev = { cpu: null, net: null, procs: null };
 
-    function setErr(key, e) { stats.errors[key] = String(e && (e.message || e.name) || e); }
+    // ---------- helpers ----------
+    function setErr(key, e) { stats.errors[key] = String((e && (e.message || e.name)) || e); }
     function clearErr(key) { delete stats.errors[key]; }
     function round(n, d) { var p = Math.pow(10, d || 0); return Math.round(n * p) / p; }
+    function mb(bytes) { return round(bytes / 1048576, 0); }
+    function readText(path) { return fs.readFileSync(path, 'utf8'); }
+    function safe(key, fn) { try { fn(); clearErr(key); } catch (e) { setErr(key, e); } }
 
-    // TizenBrew 2.0.5 saves the service autolaunch setting as a string, but reads it as a
-    // list of module names. Keep it a list that includes this module, so the service starts
-    // whenever TizenBrew opens.
+    function cmpVersion(a, b) {
+        var x = String(a).replace(/^v/, '').split('.'), y = String(b).replace(/^v/, '').split('.');
+        for (var i = 0; i < 3; i++) {
+            var d = (parseInt(x[i], 10) || 0) - (parseInt(y[i], 10) || 0);
+            if (d) return d > 0 ? 1 : -1;
+        }
+        return 0;
+    }
+
+    function getText(url, cb) {
+        var done = false;
+        function finish(err, body) { if (!done) { done = true; cb(err, body); } }
+        var req = (url.indexOf('https:') === 0 ? https : http).get(url, function (res) {
+            if (res.statusCode !== 200) { res.resume(); return finish(new Error('HTTP ' + res.statusCode + ' for ' + url)); }
+            var body = '';
+            res.setEncoding('utf8');
+            res.on('data', function (c) { body += c; });
+            res.on('end', function () { finish(null, body); });
+        });
+        req.on('error', finish);
+        req.setTimeout(20000, function () { req.abort(); finish(new Error('timeout for ' + url)); });
+    }
+
+    // ---------- TizenBrew service autolaunch fix ----------
+    // TizenBrew 2.0.5 saves Settings > service autolaunch as one string, but its service reads
+    // a list of module names (the module id without "npm/" or "gh/"), so nothing ever autostarts.
+    // Keep the setting a list that includes this module, so it starts whenever TizenBrew opens.
     function ensureAutostart() {
-        try {
+        safe('autostart', function () {
             if (!fs.existsSync(CONFIG)) return;
-            var cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+            var cfg = JSON.parse(readText(CONFIG));
             var list = cfg.autoLaunchServiceList;
-            var out = [];
             if (typeof list === 'string' && list) list = [list];
             if (!Array.isArray(list)) list = [];
-            // Entries are module names: the config's module id without its "npm/" or "gh/" prefix.
+            var out = [];
             for (var i = 0; i < list.length; i++) {
                 var n = String(list[i]).replace(/^(npm|gh)\//, '');
                 if (n && out.indexOf(n) < 0) out.push(n);
             }
             var self = null, mods = cfg.modules || [];
             for (var j = 0; j < mods.length; j++) {
-                if (String(mods[j]).indexOf(SELF) >= 0) self = String(mods[j]).replace(/^(npm|gh)\//, '');
+                if (String(mods[j]).indexOf(REPO) >= 0) self = String(mods[j]).replace(/^(npm|gh)\//, '');
             }
             if (!self) return;
             if (out.indexOf(self) < 0) out.push(self);
@@ -45,113 +94,306 @@
                 fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 4));
             }
             stats.autostart = out;
-            clearErr('autostart');
-        } catch (e) { setErr('autostart', e); }
+        });
     }
 
+    // ---------- fast sample (every 10 s) ----------
     function cpuTimes() {
-        var cpus = os.cpus() || [];
-        var idle = 0, total = 0;
+        var cpus = os.cpus() || [], idle = 0, total = 0, mhz = 0;
         for (var i = 0; i < cpus.length; i++) {
             var t = cpus[i].times;
             idle += t.idle;
             total += t.user + t.nice + t.sys + t.idle + t.irq;
+            mhz = Math.max(mhz, cpus[i].speed || 0);
         }
-        return { idle: idle, total: total, count: cpus.length };
+        return { idle: idle, total: total, count: cpus.length, mhz: mhz };
     }
 
-    function readNum(path) {
-        try { return parseFloat(fs.readFileSync(path, 'utf8')); } catch (e) { return null; }
-    }
-
-    function sampleNode() {
-        try {
+    function sampleCpuMem() {
+        safe('cpu', function () {
             var now = cpuTimes();
-            if (lastCpu && now.total > lastCpu.total) {
-                stats.cpu_percent = round(100 * (1 - (now.idle - lastCpu.idle) / (now.total - lastCpu.total)), 1);
+            if (prev.cpu && now.total > prev.cpu.total) {
+                stats.cpu_percent = round(100 * (1 - (now.idle - prev.cpu.idle) / (now.total - prev.cpu.total)), 1);
             }
-            lastCpu = now;
+            prev.cpu = now;
             stats.cpu_cores = now.count;
+            if (now.mhz) stats.cpu_mhz = now.mhz;
             var la = os.loadavg();
             stats.load_1m = round(la[0], 2);
             stats.load_5m = round(la[1], 2);
+            stats.load_15m = round(la[2], 2);
             stats.uptime_s = Math.round(os.uptime());
-            stats.mem_total_mb = round(os.totalmem() / 1048576, 0);
-            stats.mem_free_mb = round(os.freemem() / 1048576, 0);
-            clearErr('node');
-        } catch (e) { setErr('node', e); }
-
-        // /proc/meminfo MemAvailable is a better "free" figure than os.freemem().
-        try {
-            var mi = fs.readFileSync('/proc/meminfo', 'utf8');
-            var m = /MemAvailable:\s+(\d+)/.exec(mi);
-            if (m) stats.mem_available_mb = round(parseInt(m[1], 10) / 1024, 0);
-            clearErr('meminfo');
-        } catch (e) { setErr('meminfo', e); }
-
-        // Signal in dBm, if the kernel exposes it to this process.
-        try {
-            var lines = fs.readFileSync('/proc/net/wireless', 'utf8').split('\n');
-            for (var i = 2; i < lines.length; i++) {
-                var f = lines[i].trim().split(/\s+/);
-                if (f.length >= 4) {
-                    stats.wifi_iface = f[0].replace(':', '');
-                    stats.wifi_link_quality = parseFloat(f[2]);
-                    stats.wifi_signal_dbm = parseFloat(f[3]);
-                    break;
-                }
+        });
+        safe('meminfo', function () {
+            var mi = readText('/proc/meminfo'), m = {}, re = /^(\w+):\s+(\d+)/gm, r;
+            while ((r = re.exec(mi))) m[r[1]] = parseInt(r[2], 10) / 1024;
+            stats.mem_total_mb = round(m.MemTotal, 0);
+            stats.mem_free_mb = round(m.MemFree, 0);
+            if (m.MemAvailable !== undefined) stats.mem_available_mb = round(m.MemAvailable, 0);
+            stats.mem_used_percent = round(100 * (1 - (m.MemAvailable || m.MemFree) / m.MemTotal), 1);
+            if (m.SwapTotal) {
+                stats.swap_total_mb = round(m.SwapTotal, 0);
+                stats.swap_used_mb = round(m.SwapTotal - m.SwapFree, 0);
             }
-            clearErr('proc_wireless');
-        } catch (e) { setErr('proc_wireless', e); }
-
-        var temp = readNum('/sys/class/thermal/thermal_zone0/temp');
-        if (temp !== null && !isNaN(temp)) stats.temp_c = round(temp > 1000 ? temp / 1000 : temp, 1);
+        });
+        safe('service_mem', function () { stats.service_rss_mb = mb(process.memoryUsage().rss); });
     }
 
-    function sampleTizen() {
+    // Wi-Fi radio: /proc/net/wireless gives link quality, signal and noise in dBm.
+    function sampleWireless() {
+        safe('proc_wireless', function () {
+            var lines = readText('/proc/net/wireless').split('\n');
+            for (var i = 2; i < lines.length; i++) {
+                var f = lines[i].trim().split(/\s+/);
+                if (f.length < 5) continue;
+                stats.wifi_iface = f[0].replace(':', '');
+                stats.wifi_link_quality = parseFloat(f[2]);
+                stats.wifi_signal_dbm = parseFloat(f[3]);
+                var noise = parseFloat(f[4]);
+                if (noise < 0 && noise > -120) {
+                    stats.wifi_noise_dbm = noise;
+                    stats.wifi_snr_db = round(stats.wifi_signal_dbm - noise, 0);
+                }
+                break;
+            }
+        });
+    }
+
+    // Throughput: byte counters from /proc/net/dev, as Mbit/s over the sample interval.
+    function sampleNetwork() {
+        safe('proc_net_dev', function () {
+            var lines = readText('/proc/net/dev').split('\n'), now = { t: Date.now(), ifs: {} };
+            for (var i = 2; i < lines.length; i++) {
+                var parts = lines[i].split(':');
+                if (parts.length < 2) continue;
+                var name = parts[0].trim(), f = parts[1].trim().split(/\s+/);
+                if (name === 'lo') continue;
+                now.ifs[name] = { rx: parseFloat(f[0]), tx: parseFloat(f[8]), rxErr: parseFloat(f[2]), rxDrop: parseFloat(f[3]) };
+            }
+            var iface = stats.wifi_iface && now.ifs[stats.wifi_iface] ? stats.wifi_iface : null;
+            if (!iface) {
+                var best = -1;
+                for (var k in now.ifs) if (now.ifs.hasOwnProperty(k) && now.ifs[k].rx > best) { best = now.ifs[k].rx; iface = k; }
+            }
+            if (!iface) return;
+            var c = now.ifs[iface];
+            stats.net_iface = iface;
+            stats.net_rx_total_mb = mb(c.rx);
+            stats.net_tx_total_mb = mb(c.tx);
+            stats.net_rx_errors = c.rxErr;
+            stats.net_rx_dropped = c.rxDrop;
+            if (prev.net && prev.net.ifs[iface] && now.t > prev.net.t) {
+                var s = (now.t - prev.net.t) / 1000, p = prev.net.ifs[iface];
+                if (c.rx >= p.rx) stats.net_rx_mbps = round((c.rx - p.rx) * 8 / 1e6 / s, 2);
+                if (c.tx >= p.tx) stats.net_tx_mbps = round((c.tx - p.tx) * 8 / 1e6 / s, 2);
+            }
+            prev.net = now;
+        });
+    }
+
+    // Busiest processes: CPU time per process from /proc/<pid>/stat between samples.
+    // The TV's security rules may hide other apps' processes; then only visible ones are listed.
+    function sampleProcesses() {
+        safe('processes', function () {
+            var pids = fs.readdirSync('/proc'), now = {}, hz = 100, list = [], count = 0, t = Date.now();
+            var cores = prev.cpu ? prev.cpu.count : 1;
+            for (var i = 0; i < pids.length; i++) {
+                if (!/^\d+$/.test(pids[i])) continue;
+                var st;
+                try { st = readText('/proc/' + pids[i] + '/stat'); } catch (e) { continue; }
+                count++;
+                var close = st.lastIndexOf(')');
+                var name = st.substring(st.indexOf('(') + 1, close);
+                var f = st.substring(close + 2).split(' ');
+                var ticks = parseInt(f[11], 10) + parseInt(f[12], 10);   // utime + stime
+                now[pids[i]] = ticks;
+                if (prev.procs && prev.procs.ticks[pids[i]] !== undefined) {
+                    var secs = (t - prev.procs.t) / 1000;
+                    var pct = 100 * (ticks - prev.procs.ticks[pids[i]]) / hz / secs / cores;
+                    if (pct >= 0.1) list.push({ name: name, cpu_percent: round(pct, 1), rss_mb: round(parseInt(f[21], 10) * 4096 / 1048576, 0) });
+                }
+            }
+            prev.procs = { t: t, ticks: now };
+            stats.process_count = count;
+            list.sort(function (a, b) { return b.cpu_percent - a.cpu_percent; });
+            stats.top_processes = list.slice(0, TOP_N);
+            stats.top_process = list.length ? list[0].name : null;
+        });
+    }
+
+    function prop(si, name, key, fn) {
+        try {
+            si.getPropertyValue(name, function (v) { safe(key, function () { fn(v); }); }, function (e) { setErr(key, e); });
+        } catch (e) { setErr(key, e); }
+    }
+
+    function sampleTizenFast() {
         if (typeof tizen === 'undefined' || !tizen.systeminfo) { setErr('tizen', 'tizen API missing'); return; }
         var si = tizen.systeminfo;
-        function prop(name, key, fn) {
-            try {
-                si.getPropertyValue(name, function (v) { try { fn(v); clearErr(key); } catch (e) { setErr(key, e); } },
-                    function (e) { setErr(key, e); });
-            } catch (e) { setErr(key, e); }
-        }
-        prop('CPU', 'tizen_cpu', function (v) { stats.tizen_cpu_load_percent = round(v.load * 100, 1); });
-        prop('WIFI_NETWORK', 'tizen_wifi', function (v) {
+        prop(si, 'CPU', 'tizen_cpu', function (v) { stats.tizen_cpu_load_percent = round(v.load * 100, 1); });
+        prop(si, 'WIFI_NETWORK', 'tizen_wifi', function (v) {
             stats.wifi_status = v.status;
             stats.wifi_ssid = v.ssid;
             stats.wifi_ip = v.ipAddress;
             stats.wifi_signal_percent = round(v.signalStrength * 100, 0);
         });
-        prop('NETWORK', 'tizen_network', function (v) { stats.network_type = v.networkType; });
-        prop('BUILD', 'tizen_build', function (v) { stats.model = v.model; stats.build = v.buildVersion; });
-        try {
-            stats.tizen_mem_available_mb = round(si.getAvailableMemory() / 1048576, 0);
-            stats.tizen_mem_total_mb = round(si.getTotalMemory() / 1048576, 0);
-            clearErr('tizen_mem');
-        } catch (e) { setErr('tizen_mem', e); }
+        prop(si, 'NETWORK', 'tizen_network', function (v) { stats.network_type = v.networkType; });
+        safe('tizen_mem', function () {
+            stats.tizen_mem_available_mb = mb(si.getAvailableMemory());
+            stats.tizen_mem_total_mb = mb(si.getTotalMemory());
+        });
     }
 
-    function sample() {
+    // ---------- slow sample (every 60 s) ----------
+    function sampleTizenSlow() {
+        if (typeof tizen === 'undefined' || !tizen.systeminfo) return;
+        var si = tizen.systeminfo;
+        prop(si, 'BUILD', 'tizen_build', function (v) { stats.model = v.model; stats.build = v.buildVersion; });
+        safe('tizen_platform', function () {
+            stats.tizen_version = si.getCapability('http://tizen.org/feature/platform.version');
+        });
+        prop(si, 'STORAGE', 'tizen_storage', function (v) {
+            var units = v.units || [];
+            for (var i = 0; i < units.length; i++) {
+                if (units[i].type === 'INTERNAL') {
+                    stats.storage_total_mb = mb(units[i].capacity);
+                    stats.storage_free_mb = mb(units[i].availableCapacity);
+                }
+            }
+        });
+        prop(si, 'DISPLAY', 'tizen_display', function (v) {
+            stats.display_resolution = v.resolutionWidth + 'x' + v.resolutionHeight;
+        });
+        prop(si, 'VIDEOSOURCE', 'tizen_videosource', function (v) {
+            var conn = [], all = v.connected || [];
+            for (var i = 0; i < all.length; i++) conn.push(all[i].type + (all[i].number ? all[i].number : ''));
+            stats.video_sources_connected = conn;
+        });
+        safe('tizen_apps', function () {
+            if (!tizen.application || !tizen.application.getAppsContext) return;
+            tizen.application.getAppsContext(function (ctxs) {
+                var ids = [];
+                for (var i = 0; i < ctxs.length; i++) ids.push(ctxs[i].appId);
+                stats.running_apps = ids;
+                stats.running_app_count = ids.length;
+            }, function (e) { setErr('tizen_apps', e); });
+        });
+    }
+
+    function sampleFast() {
         stats.updated = new Date().toISOString();
-        sampleNode();
-        sampleTizen();
+        sampleCpuMem();
+        sampleWireless();
+        sampleNetwork();
+        sampleProcesses();
+        sampleTizenFast();
     }
 
-    ensureAutostart();
-    sample();
-    setInterval(sample, SAMPLE_MS);
-    setInterval(ensureAutostart, 600000);
+    // ---------- self-update ----------
+    // TizenBrew loads this file once, when its service starts, and that service keeps running
+    // through TV standby. So new releases are picked up here: check the newest tagged release on
+    // jsDelivr, and if it's newer, stop this copy and run the new one in a fresh context.
+    function checkForUpdate(cb) {
+        cb = typeof cb === 'function' ? cb : function () {};
+        if (updating) return cb(null, false);
+        updating = true;
+        function done(err, updated) { updating = false; cb(err, updated); }
+        getText(UPDATE_BASE + '@latest/package.json', function (err, body) {
+            if (err) { setErr('update', err); return done(err); }
+            var latest;
+            try { latest = JSON.parse(body).version; } catch (e) { setErr('update', e); return done(e); }
+            stats.latest_version = latest;
+            stats.update_checked = new Date().toISOString();
+            clearErr('update');
+            if (cmpVersion(latest, VERSION) <= 0) return done(null, false);
+            getText(UPDATE_BASE + '@' + latest + '/service.js', function (err2, code) {
+                if (err2) { setErr('update', err2); return done(err2); }
+                if (code.indexOf("var VERSION = '" + latest + "'") < 0) {
+                    setErr('update', 'downloaded service.js is not version ' + latest);
+                    return done(new Error('version mismatch'));
+                }
+                done(null, true);
+                stop(function () {
+                    var sandbox = {}, names = Object.getOwnPropertyNames(G);
+                    for (var i = 0; i < names.length; i++) {
+                        if (names[i] !== '__tvStatsGlobal') sandbox[names[i]] = G[names[i]];
+                    }
+                    // Node 4 doesn't list Node's globals on a vm context, so pass them explicitly.
+                    sandbox.setTimeout = setTimeout; sandbox.clearTimeout = clearTimeout;
+                    sandbox.setInterval = setInterval; sandbox.clearInterval = clearInterval;
+                    sandbox.setImmediate = setImmediate; sandbox.clearImmediate = clearImmediate;
+                    sandbox.process = process; sandbox.Buffer = Buffer; sandbox.console = console;
+                    sandbox.require = require;
+                    sandbox.tizen = typeof tizen !== 'undefined' ? tizen : G.tizen;
+                    sandbox.module = { exports: {} };
+                    try {
+                        vm.runInContext(code, vm.createContext(sandbox));
+                    } catch (e) {
+                        start();   // the new version failed to start: keep this one running
+                        setErr('update', 'version ' + latest + ' failed to start: ' + (e && e.message));
+                    }
+                });
+            });
+        });
+    }
 
-    http.createServer(function (req, res) {
+    // ---------- HTTP ----------
+    function send(res, code, obj) {
+        res.writeHead(code, {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'no-store',
+            'Connection': 'close'
+        });
+        res.end(JSON.stringify(obj));
+    }
+
+    function handle(req, res) {
         var path = (req.url || '/').split('?')[0];
-        if (path === '/stats' || path === '/') {
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify(stats));
-        } else {
-            res.writeHead(404, { 'Content-Type': 'text/plain' });
-            res.end('not found');
+        if (path === '/stats' || path === '/') return send(res, 200, stats);
+        if (path === '/update' && req.method === 'POST') {
+            // Only ever runs this repo's newest tagged release; nothing can be sent in.
+            return checkForUpdate(function (err, updated) {
+                send(res, err ? 502 : 200, {
+                    running: VERSION,
+                    latest: stats.latest_version || null,
+                    updating: !!updated,
+                    error: err ? String(err.message || err) : null
+                });
+            });
         }
-    }).on('error', function (e) { setErr('http', e); }).listen(PORT, '0.0.0.0');
-})();
+        send(res, 404, { error: 'not found', endpoints: ['GET /stats', 'POST /update'] });
+    }
+
+    function start() {
+        ensureAutostart();
+        sampleFast();
+        sampleTizenSlow();
+        timers.push(setInterval(sampleFast, SAMPLE_MS));
+        timers.push(setInterval(sampleTizenSlow, SLOW_MS));
+        timers.push(setInterval(ensureAutostart, 600000));
+        timers.push(setInterval(checkForUpdate, UPDATE_CHECK_MS));
+        timers.push(setTimeout(checkForUpdate, 120000));
+        server = http.createServer(handle);
+        server.on('connection', function (sock) {
+            sockets.push(sock);
+            sock.on('close', function () { var i = sockets.indexOf(sock); if (i >= 0) sockets.splice(i, 1); });
+        });
+        server.on('error', function (e) { setErr('http', e); });
+        server.listen(PORT, '0.0.0.0');
+    }
+
+    // Stops sampling and frees the port, so a new version can take over.
+    function stop(cb) {
+        for (var i = 0; i < timers.length; i++) { clearInterval(timers[i]); clearTimeout(timers[i]); }
+        timers = [];
+        if (!server) return cb();
+        var s = server;
+        server = null;
+        s.close(function () { cb(); });
+        // Let in-flight responses flush, then drop any connection still open.
+        setTimeout(function () { for (var j = 0; j < sockets.length; j++) sockets[j].destroy(); sockets = []; }, 500);
+    }
+
+    start();
+})(__tvStatsGlobal);
