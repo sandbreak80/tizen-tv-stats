@@ -191,6 +191,8 @@ jsDelivr caches `@latest` for up to 12 hours. Releases are tagged `vX.Y.Z`, and 
 | `:8099` doesn't answer | Open TizenBrew once. After a cold boot the service only starts with TizenBrew (see the automation above). |
 | Some stats are missing | Look at `errors` in `/stats`. The TV's security rules may block some `/proc` files or Tizen properties. |
 | Home Assistant sensors are unavailable | Is the TV on? Is the IP in the package still the TV's IP? Look in the HA log for `rest`. |
+| Wi-Fi sensors are unavailable | The TV is on a wired connection (`network_type` is `ETHERNET`), so there's no Wi-Fi radio to read. Throughput still works. |
+| The TV's IP changed after a restart | A TV with both wired and Wi-Fi uses a different MAC for each, so it can get a new IP. Give both MACs one DHCP reservation (dnsmasq and OPNsense accept a list of MACs for one host). |
 | Wi-Fi percent and dBm disagree | Tizen's `signalStrength` uses its own scale. Use `wifi_signal_dbm`. |
 | CPU looks low while the load average is high | That's normal on Tizen. Use `cpu_percent`. |
 | An old version keeps running | `curl -X POST http://<tv-ip>:8099/update`, or check `latest_version` and `errors.update` in `/stats`. |
