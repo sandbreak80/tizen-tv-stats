@@ -122,6 +122,7 @@ The source name is TizenBrew's app name as Home Assistant's [Samsung Smart TV in
 | `model`, `build`, `tizen_version` | | `tizen.systeminfo` BUILD and platform version |
 | `uptime_s` | s | time the TV has been awake since its last cold boot. Standby time doesn't count |
 | `version`, `latest_version`, `update_checked`, `started`, `updated` | | this service |
+| `tizenbrew_modules`, `tizenbrew_autolaunch_module` | | modules installed in TizenBrew and the one it opens on start, from its config |
 | `autostart` | | TizenBrew's service autolaunch list after the [fix](#the-tizenbrew-autolaunch-fix) |
 | `errors` | | source name → why it isn't available on this TV |
 

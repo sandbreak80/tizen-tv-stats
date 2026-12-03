@@ -18,7 +18,7 @@ var __tvStatsGlobal = this;
     var fs = require('fs');
     var vm = require('vm');
 
-    var VERSION = '1.1.0';
+    var VERSION = '1.1.1';
     var REPO = 'sandbreak80/tizen-tv-stats';
     var ENV = (typeof process !== 'undefined' && process.env) || {};   // overrides are for tests only
     var PORT = parseInt(ENV.TV_STATS_PORT, 10) || 8099;
@@ -87,6 +87,8 @@ var __tvStatsGlobal = this;
             for (var j = 0; j < mods.length; j++) {
                 if (String(mods[j]).indexOf(REPO) >= 0) self = String(mods[j]).replace(/^(npm|gh)\//, '');
             }
+            stats.tizenbrew_modules = mods;
+            stats.tizenbrew_autolaunch_module = cfg.autoLaunchModule || null;
             if (!self) return;
             if (out.indexOf(self) < 0) out.push(self);
             if (JSON.stringify(out) !== JSON.stringify(cfg.autoLaunchServiceList)) {

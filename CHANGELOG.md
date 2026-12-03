@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.1 (2026-12-03)
+- New fields: `tizenbrew_modules` (modules installed in TizenBrew) and `tizenbrew_autolaunch_module`.
+
 ## 1.1.0 (2026-12-03)
 - More stats:
   - network throughput (Mbit/s) and totals

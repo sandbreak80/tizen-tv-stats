@@ -117,6 +117,7 @@ cdn.listen(0, '127.0.0.1', async () => {
 
     const cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
     assert.deepStrictEqual(cfg.autoLaunchServiceList, ['@foxreis/tizentube', 'sandbreak80/tizen-tv-stats']);
+    assert.deepStrictEqual(s.tizenbrew_modules, ['npm/@foxreis/tizentube', 'gh/sandbreak80/tizen-tv-stats']);
     log('service autolaunch setting repaired into a list, keeping the existing entry');
 
     r = await get('/nope');
