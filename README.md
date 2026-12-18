@@ -121,6 +121,15 @@ The source name is TizenBrew's app name as Home Assistant's [Samsung Smart TV in
 | `display_resolution`, `video_sources_connected` | | `tizen.systeminfo` DISPLAY and VIDEOSOURCE, every 60 s |
 | `model`, `build`, `tizen_version` | | `tizen.systeminfo` BUILD and platform version |
 | `uptime_s` | s | time the TV has been awake since its last cold boot. Standby time doesn't count |
+| `cpu_avg_1h_percent`, `cpu_avg_24h_percent`, `load_avg_1h`, `load_avg_24h` | %, | averages of the 10 s samples over the last hour and 24 h |
+| `net_rx_avg_1h_mbps`, `net_tx_avg_1h_mbps`, `net_rx_avg_24h_mbps`, `net_tx_avg_24h_mbps` | Mbit/s | bytes moved ÷ time the TV was awake in the window |
+| `net_rx_1h_mb`, `net_tx_1h_mb`, `net_rx_24h_mb`, `net_tx_24h_mb` | MB | downloaded and uploaded in the window |
+| `awake_1h_min`, `awake_24h_h` | min, h | time the TV was on (not in standby) in the window |
+| `history_minutes` | min | minutes of the last 24 h that have data. History is saved to `/home/owner/share/tv-stats-history.json`, so it survives updates and cold boots |
+| `power_w`, `power_updated` | W | the last reading sent to `POST /power?watts=` (left out 5 minutes after the last one). The TV has no power sensor of its own |
+| `power_avg_1h_w`, `power_avg_24h_w`, `energy_1h_wh`, `energy_24h_wh` | W, Wh | from the pushed readings, over the time the TV was awake |
+| `display_brightness_percent`, `display_size_in`, `display_dpi` | %, in, dpi | `tizen.systeminfo` DISPLAY, when the TV answers. Samsung doesn't let apps read picture settings such as backlight level or picture mode |
+| `soc_temp_c`, `backlight_percent` | °C, % | `/sys/class/thermal` and `/sys/class/backlight`, when readable (neither is on the UN58MU6100) |
 | `version`, `latest_version`, `update_checked`, `started`, `updated` | | this service |
 | `tizenbrew_modules`, `tizenbrew_autolaunch_module` | | modules installed in TizenBrew and the one it opens on start, from its config |
 | `autostart` | | TizenBrew's service autolaunch list after the [fix](#the-tizenbrew-autolaunch-fix) |
@@ -190,6 +199,9 @@ jsDelivr caches `@latest` for up to 12 hours. Releases are tagged `vX.Y.Z`, and 
 Typing on a TV with the remote is slow, so once TV Stats runs, the rest can be set from any computer on the same network:
 
 ```bash
+# Power from a smart plug, since the TV can't measure its own (send it every minute or on change)
+curl -X POST "http://<tv-ip>:8099/power?watts=87.5"
+
 # Jellyfin server for a TV with no server on its own network (checked before it's saved)
 curl -X POST "http://<tv-ip>:8099/jellyfin/server?url=https://jellyfin.example.com"
 
@@ -212,7 +224,7 @@ TizenBrew reads its module list when its service starts, so restart the TV (unpl
 | An old version keeps running | `curl -X POST http://<tv-ip>:8099/update`, or check `latest_version` and `errors.update` in `/stats`. |
 
 ## Security
-- The service listens on your LAN without authentication. It can change three things, all limited: `POST /update` can only load this repository's newest release, `POST /tizenbrew/modules` can only add or remove this author's modules and stock TizenTube, and `POST /jellyfin/server` only saves an address where a Jellyfin server answers. Anyone on your LAN can use them, so don't expose port 8099 to the internet.
+- The service listens on your LAN without authentication. It can change four things, all limited: `POST /update` can only load this repository's newest release, `POST /tizenbrew/modules` can only add or remove this author's modules and stock TizenTube, `POST /jellyfin/server` only saves an address where a Jellyfin server answers, and `POST /power` only sets the power number shown. Anyone on your LAN can use them, so don't expose port 8099 to the internet.
 - The stats include the Wi-Fi network name, the TV's IP and its running apps. Anyone on your LAN can read them.
 - The self-update runs code from this repository, the same way TizenBrew itself loads modules.
 

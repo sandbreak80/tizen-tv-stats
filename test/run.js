@@ -48,7 +48,7 @@ const tizen = {
         NETWORK: { networkType: 'WIFI' },
         BUILD: { model: 'UN58MU6100', buildVersion: 'TEST-BUILD' },
         STORAGE: { units: [{ type: 'INTERNAL', capacity: 4e9, availableCapacity: 1e9 }] },
-        DISPLAY: { resolutionWidth: 1920, resolutionHeight: 1080 },
+        DISPLAY: { resolutionWidth: 1920, resolutionHeight: 1080, brightness: 0.8, physicalWidth: 1439, physicalHeight: 809 },
         VIDEOSOURCE: { connected: [{ type: 'HDMI', number: 1 }] }
       }[name];
       setTimeout(() => (v ? ok(v) : err({ name: 'NotSupportedError', message: name + ' not supported' })), 1);
@@ -72,6 +72,7 @@ const cdn = http.createServer((req, res) => {
 process.env.TV_STATS_PORT = String(PORT);
 process.env.TV_STATS_CONFIG = CONFIG;
 process.env.TV_STATS_JELLYFIN_SAVED = path.join(tmp, 'tv-stats-jellyfin.json');
+process.env.TV_STATS_HISTORY = path.join(tmp, 'tv-stats-history.json');
 
 // 5. A stand-in Jellyfin server (its public info page is all TV Stats reads).
 const jfServer = http.createServer((req, res) => {
@@ -108,8 +109,13 @@ cdn.listen(0, '127.0.0.1', async () => {
     sandbox.module = { exports: {} };
     vm.runInContext(SOURCE, vm.createContext(sandbox));
 
-    await wait(10500);   // one full fast-sample interval, so rates are computed
-    let r = await get('/stats');
+    await wait(1000);
+    let r = await get('/power?watts=87.5', 'POST');
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual((await get('/power?watts=abc', 'POST')).status, 400);
+    assert.strictEqual((await get('/power?watts=-3', 'POST')).status, 400);
+    await wait(9500);   // one full fast-sample interval, so rates are computed
+    r = await get('/stats');
     const s = r.body;
     assert.strictEqual(r.status, 200);
     assert.strictEqual(s.version, pkg.version);
@@ -122,6 +128,18 @@ cdn.listen(0, '127.0.0.1', async () => {
     assert.deepStrictEqual(s.video_sources_connected, ['HDMI1']);
     assert.strictEqual(s.running_app_count, 2);
     assert.strictEqual(s.display_resolution, '1920x1080');
+    assert.strictEqual(s.display_brightness_percent, 80);
+    assert.strictEqual(s.display_size_in, 65);
+    for (const k of ['cpu_avg_1h_percent', 'cpu_avg_24h_percent', 'load_avg_1h', 'load_avg_24h', 'net_rx_24h_mb', 'net_tx_24h_mb',
+                     'net_rx_1h_mb', 'awake_1h_min', 'awake_24h_h', 'history_minutes']) {
+      assert.strictEqual(typeof s[k], 'number', k + ' is a number');
+    }
+    assert.ok(s.awake_24h_h >= 0 && s.awake_24h_h < 0.01, 'awake time counts only sample gaps');
+    assert.strictEqual(s.power_w, 87.5);
+    assert.strictEqual(s.power_avg_1h_w, 87.5);
+    assert.strictEqual(s.power_avg_24h_w, 87.5);
+    assert.strictEqual(typeof s.energy_24h_wh, 'number');
+    log('1 h and 24 h averages, totals, pushed power and display details are reported');
     if (process.platform === 'linux') {
       for (const k of ['mem_available_mb', 'net_rx_mbps', 'process_count']) assert.strictEqual(typeof s[k], 'number', k + ' is a number on Linux');
     }
@@ -175,6 +193,10 @@ cdn.listen(0, '127.0.0.1', async () => {
     await wait(1500);
     r = await get('/stats');
     assert.strictEqual(r.body.version, NEXT);
+    const saved = JSON.parse(fs.readFileSync(process.env.TV_STATS_HISTORY, 'utf8'));
+    assert.strictEqual(saved.v, 1);
+    assert.ok(saved.b.length >= 1 && saved.b[0].length === 9, 'history saved before the update');
+    assert.ok(r.body.history_minutes >= 1, 'the new version loaded the saved history');
     log('POST /update replaced ' + pkg.version + ' with ' + NEXT + ' on the same port');
 
     r = await get('/update', 'POST');

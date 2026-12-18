@@ -5,15 +5,15 @@
 <title>TV Stats</title>
 <style>
   body { margin: 0; background: #0b1020; color: #e6e9f2; font-family: sans-serif; }
-  .wrap { padding: 50px 80px; }
+  .wrap { padding: 40px 60px; }
   h1 { font-size: 44px; margin: 0 0 6px; font-weight: 600; }
-  .sub { font-size: 22px; color: #8d96ad; margin-bottom: 34px; }
-  .tiles { overflow: hidden; margin-bottom: 30px; }
-  .tile { float: left; width: 380px; height: 170px; margin: 0 24px 24px 0; padding: 22px 26px; box-sizing: border-box;
-          background: #151c33; border-radius: 18px; }
-  .tile .k { font-size: 22px; color: #8d96ad; }
-  .tile .v { font-size: 54px; font-weight: 600; margin-top: 10px; }
-  .tile .d { font-size: 20px; color: #8d96ad; margin-top: 8px; }
+  .sub { font-size: 22px; color: #8d96ad; margin-bottom: 28px; }
+  .tiles { overflow: hidden; margin-bottom: 20px; }
+  .tile { float: left; width: 340px; height: 168px; margin: 0 16px 16px 0; padding: 18px 22px; box-sizing: border-box;
+          background: #151c33; border-radius: 18px; overflow: hidden; }
+  .tile .k { font-size: 21px; color: #8d96ad; }
+  .tile .v { font-size: 46px; font-weight: 600; margin-top: 6px; white-space: nowrap; }
+  .tile .d { font-size: 18px; color: #8d96ad; margin-top: 6px; line-height: 1.35; }
   h2 { font-size: 28px; font-weight: 600; margin: 10px 0 14px; }
   table { border-collapse: collapse; font-size: 22px; }
   td { padding: 6px 36px 6px 0; border-bottom: 1px solid #222a40; }
@@ -33,7 +33,9 @@
 (function () {
   function esc(s) { return String(s).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); }
   function val(v, unit) { return (v === undefined || v === null) ? '-' : v + (unit || ''); }
-  function tile(k, v, d) { return '<div class="tile"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div><div class="d">' + esc(d || '') + '</div></div>'; }
+  function gb(mbv) { return (mbv === undefined || mbv === null) ? '-' : (mbv >= 1024 ? (Math.round(mbv / 102.4) / 10) + ' GB' : Math.round(mbv) + ' MB'); }
+  function hm(sec) { return sec ? Math.floor(sec / 3600) + ' h ' + Math.floor((sec % 3600) / 60) + ' min' : '-'; }
+  function tile(k, v, d) { return '<div class="tile"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div><div class="d">' + esc(d || '').replace(/&lt;br&gt;/g, '<br>') + '</div></div>'; }
 
   function draw(s) {
     var up = s.uptime_s ? Math.floor(s.uptime_s / 3600) + ' h ' + Math.floor((s.uptime_s % 3600) / 60) + ' min' : '-';
@@ -41,13 +43,29 @@
     for (k in s.errors) if (s.errors.hasOwnProperty(k)) errs.push(k);
     document.getElementById('sub').innerHTML = esc((s.model || 'TV') + ' · Tizen ' + val(s.tizen_version) + ' · TV Stats ' + s.version +
       ' · awake ' + up) + (errs.length ? ' · <span class="err">not available: ' + esc(errs.join(', ')) + '</span>' : '');
+    var hist = s.history_minutes ? (s.history_minutes >= 1440 ? '' : ' (' + (Math.round(s.history_minutes / 6) / 10) + ' h of history)') : '';
+    var pw = s.power_w !== undefined || s.power_avg_24h_w !== undefined;
+    var disp = [];
+    if (s.display_size_in) disp.push(s.display_size_in + ' in');
+    if (s.display_brightness_percent !== undefined) disp.push('brightness ' + s.display_brightness_percent + ' %');
+    if (s.backlight_percent !== undefined) disp.push('backlight ' + s.backlight_percent + ' %');
+    if (s.video_sources_connected && s.video_sources_connected.length) disp.push(s.video_sources_connected.join(', '));
     document.getElementById('tiles').innerHTML =
-      tile('CPU', val(s.cpu_percent, ' %'), val(s.cpu_cores) + ' cores · ' + val(s.cpu_mhz, ' MHz')) +
+      tile('CPU', val(s.cpu_percent, ' %'), 'avg 1 h ' + val(s.cpu_avg_1h_percent, ' %') + ' · 24 h ' + val(s.cpu_avg_24h_percent, ' %')) +
+      tile('Load average', val(s.load_1m), '5 min ' + val(s.load_5m) + ' · 15 min ' + val(s.load_15m) + '<br>avg 1 h ' + val(s.load_avg_1h) + ' · 24 h ' + val(s.load_avg_24h)) +
       tile('Memory available', val(s.mem_available_mb, ' MB'), 'of ' + val(s.mem_total_mb, ' MB') + ' · ' + val(s.mem_used_percent, ' % used')) +
       tile('Wi-Fi signal', val(s.wifi_signal_dbm, ' dBm'), val(s.wifi_ssid) + (s.wifi_snr_db !== undefined ? ' · SNR ' + s.wifi_snr_db + ' dB' : '')) +
-      tile('Download', val(s.net_rx_mbps, ' Mbit/s'), 'upload ' + val(s.net_tx_mbps, ' Mbit/s')) +
+      tile('On time, 24 h', val(s.awake_24h_h, ' h'), 'last hour ' + val(s.awake_1h_min, ' min') + '<br>since cold boot ' + up) +
+      tile('Download', val(s.net_rx_mbps, ' Mbit/s'), 'avg 1 h ' + val(s.net_rx_avg_1h_mbps) + ' · 24 h ' + val(s.net_rx_avg_24h_mbps, ' Mbit/s')) +
+      tile('Upload', val(s.net_tx_mbps, ' Mbit/s'), 'avg 1 h ' + val(s.net_tx_avg_1h_mbps) + ' · 24 h ' + val(s.net_tx_avg_24h_mbps, ' Mbit/s')) +
+      tile('Downloaded, 24 h', gb(s.net_rx_24h_mb), 'last hour ' + gb(s.net_rx_1h_mb) + '<br>since cold boot ' + gb(s.net_rx_total_mb)) +
+      tile('Uploaded, 24 h', gb(s.net_tx_24h_mb), 'last hour ' + gb(s.net_tx_1h_mb) + '<br>since cold boot ' + gb(s.net_tx_total_mb)) +
+      tile('Power', pw ? val(s.power_w, ' W') : '-', pw ? 'avg 1 h ' + val(s.power_avg_1h_w, ' W') + ' · 24 h ' + val(s.power_avg_24h_w, ' W') + '<br>' + val(s.energy_24h_wh !== undefined ? Math.round(s.energy_24h_wh) / 1000 : undefined, ' kWh in 24 h') : 'needs a smart plug:<br>the TV can\'t measure it') +
+      tile('Display', val(s.display_resolution), disp.length ? disp.join(' · ') : 'no more detail from this TV') +
+      tile('Chip temperature', val(s.soc_temp_c, ' °C'), s.soc_temp_c !== undefined ? 'hottest sensor' : 'no readable sensor') +
       tile('Storage free', val(s.storage_free_mb, ' MB'), 'of ' + val(s.storage_total_mb, ' MB')) +
       tile('Running apps', val(s.running_app_count), val(s.process_count) + ' processes');
+    document.getElementById('sub').innerHTML += esc(hist);
     var rows = '', p = s.top_processes || [];
     for (var i = 0; i < p.length; i++) rows += '<tr><td>' + esc(p[i].name) + '</td><td class="k">' + p[i].cpu_percent + ' % CPU</td><td class="k">' + p[i].rss_mb + ' MB</td></tr>';
     document.getElementById('procs').innerHTML = rows || '<tr><td class="k">Collecting...</td></tr>';

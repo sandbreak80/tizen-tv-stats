@@ -20,7 +20,7 @@ var __tvStatsGlobal = this;
     var url = require('url');
     var querystring = require('querystring');
 
-    var VERSION = '1.3.0';
+    var VERSION = '1.4.0';
     var REPO = 'sandbreak80/tizen-tv-stats';
     var ENV = (typeof process !== 'undefined' && process.env) || {};   // overrides are for tests only
     var PORT = parseInt(ENV.TV_STATS_PORT, 10) || 8099;
@@ -30,6 +30,11 @@ var __tvStatsGlobal = this;
     var CONFIG = ENV.TV_STATS_CONFIG || '/home/owner/share/tizenbrewConfig.json';
     var UPDATE_BASE = ENV.TV_STATS_UPDATE_BASE || ('https://cdn.jsdelivr.net/gh/' + REPO);
     var TOP_N = 5;
+    // Averages: one bucket per minute for the last 24 h, saved so a cold boot or update keeps them.
+    var HISTORY = ENV.TV_STATS_HISTORY || '/home/owner/share/tv-stats-history.json';
+    var HISTORY_MIN = 1440;
+    var HISTORY_SAVE_MS = 15 * 60000;
+    var POWER_FRESH_MS = 5 * 60000;          // a pushed power reading counts for 5 minutes
     var JELLYFIN_MODULE = 'gh/sandbreak80/tizen-jellyfin-lan';   // companion module, registered below
     var JELLYFIN_PORT = parseInt(ENV.TV_STATS_JELLYFIN_PORT, 10) || 8096;
     // A Jellyfin address set from the LAN (POST /jellyfin/server), for TVs with no server on their own network.
@@ -43,6 +48,11 @@ var __tvStatsGlobal = this;
     var sockets = [];
     var updating = false;
     var prev = { cpu: null, net: null, procs: null };
+    // Bucket: [minute, samples, cpu % sum, load sum, rx bytes, tx bytes, awake s, watts sum, watt samples]
+    var hist = [];
+    var lastRec = 0;
+    var netDelta = { rx: 0, tx: 0 };
+    var power = { w: null, t: 0 };
 
     // ---------- helpers ----------
     function setErr(key, e) { stats.errors[key] = String((e && (e.message || e.name)) || e); }
@@ -305,6 +315,8 @@ var __tvStatsGlobal = this;
     }
 
     // Wi-Fi radio: /proc/net/wireless gives link quality, signal and noise in dBm.
+    // Some drivers (Tizen 6.0 on the QN65Q60A) write dBm + 256, so 200 means -56 dBm.
+    function dbm(v) { return v > 63 ? v - 256 : v; }
     function sampleWireless() {
         safe('proc_wireless', function () {
             var lines = readText('/proc/net/wireless').split('\n');
@@ -313,8 +325,8 @@ var __tvStatsGlobal = this;
                 if (f.length < 5) continue;
                 stats.wifi_iface = f[0].replace(':', '');
                 stats.wifi_link_quality = parseFloat(f[2]);
-                stats.wifi_signal_dbm = parseFloat(f[3]);
-                var noise = parseFloat(f[4]);
+                stats.wifi_signal_dbm = dbm(parseFloat(f[3]));
+                var noise = dbm(parseFloat(f[4]));
                 if (noise < 0 && noise > -120) {
                     stats.wifi_noise_dbm = noise;
                     stats.wifi_snr_db = round(stats.wifi_signal_dbm - noise, 0);
@@ -347,10 +359,11 @@ var __tvStatsGlobal = this;
             stats.net_tx_total_mb = mb(c.tx);
             stats.net_rx_errors = c.rxErr;
             stats.net_rx_dropped = c.rxDrop;
+            netDelta = { rx: 0, tx: 0 };
             if (prev.net && prev.net.ifs[iface] && now.t > prev.net.t) {
                 var s = (now.t - prev.net.t) / 1000, p = prev.net.ifs[iface];
-                if (c.rx >= p.rx) stats.net_rx_mbps = round((c.rx - p.rx) * 8 / 1e6 / s, 2);
-                if (c.tx >= p.tx) stats.net_tx_mbps = round((c.tx - p.tx) * 8 / 1e6 / s, 2);
+                if (c.rx >= p.rx) { stats.net_rx_mbps = round((c.rx - p.rx) * 8 / 1e6 / s, 2); netDelta.rx = c.rx - p.rx; }
+                if (c.tx >= p.tx) { stats.net_tx_mbps = round((c.tx - p.tx) * 8 / 1e6 / s, 2); netDelta.tx = c.tx - p.tx; }
             }
             prev.net = now;
         });
@@ -387,8 +400,12 @@ var __tvStatsGlobal = this;
     }
 
     function prop(si, name, key, fn) {
+        var answered = false;
         try {
-            si.getPropertyValue(name, function (v) { safe(key, function () { fn(v); }); }, function (e) { setErr(key, e); });
+            si.getPropertyValue(name, function (v) { answered = true; safe(key, function () { fn(v); }); },
+                function (e) { answered = true; setErr(key, e); });
+            // Some TVs never call back for some properties (DISPLAY and VIDEOSOURCE on Tizen 6.0).
+            setTimeout(function () { if (!answered) setErr(key, 'no answer from tizen.systeminfo'); }, 5000);
         } catch (e) { setErr(key, e); }
     }
 
@@ -428,7 +445,13 @@ var __tvStatsGlobal = this;
         });
         prop(si, 'DISPLAY', 'tizen_display', function (v) {
             stats.display_resolution = v.resolutionWidth + 'x' + v.resolutionHeight;
+            if (typeof v.brightness === 'number') stats.display_brightness_percent = round(v.brightness * 100, 0);
+            if (v.physicalWidth > 0 && v.physicalHeight > 0) {   // millimetres
+                stats.display_size_in = round(Math.sqrt(v.physicalWidth * v.physicalWidth + v.physicalHeight * v.physicalHeight) / 25.4, 0);
+            }
+            if (v.dotsPerInchWidth > 0) stats.display_dpi = round(v.dotsPerInchWidth, 0);
         });
+        sampleSysfs();
         prop(si, 'VIDEOSOURCE', 'tizen_videosource', function (v) {
             var conn = [], all = v.connected || [];
             for (var i = 0; i < all.length; i++) conn.push(all[i].type + (all[i].number ? all[i].number : ''));
@@ -445,6 +468,115 @@ var __tvStatsGlobal = this;
         });
     }
 
+    // Chip temperature and panel backlight, where the TV lets apps read them.
+    function sampleSysfs() {
+        safe('thermal', function () {
+            var dir = '/sys/class/thermal', zones = fs.readdirSync(dir), max = null;
+            for (var i = 0; i < zones.length; i++) {
+                if (!/^thermal_zone/.test(zones[i])) continue;
+                var t;
+                try { t = parseInt(readText(dir + '/' + zones[i] + '/temp'), 10); } catch (e) { continue; }
+                if (t > 1000) t = t / 1000;                       // millidegrees
+                if (t > 0 && t < 150 && (max === null || t > max)) max = t;
+            }
+            if (max === null) throw new Error('no readable thermal zone');
+            stats.soc_temp_c = round(max, 1);
+        });
+        safe('backlight', function () {
+            var dir = '/sys/class/backlight', devs = fs.readdirSync(dir);
+            for (var i = 0; i < devs.length; i++) {
+                try {
+                    var b = parseFloat(readText(dir + '/' + devs[i] + '/brightness'));
+                    var m = parseFloat(readText(dir + '/' + devs[i] + '/max_brightness'));
+                    if (m > 0) { stats.backlight_percent = round(100 * b / m, 0); return; }
+                } catch (e) { /* next device */ }
+            }
+            throw new Error('no readable backlight');
+        });
+    }
+
+    // ---------- history: 1 h and 24 h averages ----------
+    function put(key, v) { if (v === null || v === undefined || isNaN(v)) delete stats[key]; else stats[key] = v; }
+
+    function bucket(now) {
+        var m = Math.floor(now / 60000), b = hist[hist.length - 1];
+        if (!b || b[0] !== m) { b = [m, 0, 0, 0, 0, 0, 0, 0, 0]; hist.push(b); }
+        while (hist.length && hist[0][0] <= m - HISTORY_MIN) hist.shift();
+        return b;
+    }
+
+    function record() {
+        safe('history', function () {
+            var now = Date.now(), b = bucket(now);
+            var dt = lastRec ? (now - lastRec) / 1000 : 0;
+            lastRec = now;
+            // A longer gap means the TV was in standby (suspended), which isn't awake time.
+            b[6] += Math.min(Math.max(dt, 0), SAMPLE_MS * 1.5 / 1000);
+            if (typeof stats.cpu_percent === 'number') { b[1]++; b[2] += stats.cpu_percent; b[3] += stats.load_1m || 0; }
+            b[4] += netDelta.rx;
+            b[5] += netDelta.tx;
+            if (power.w !== null && now - power.t < POWER_FRESH_MS) { b[7] += power.w; b[8]++; }
+            summarize(now);
+        });
+    }
+
+    function windowStats(mins, now) {
+        var m = Math.floor(now / 60000), s = { mins: 0, n: 0, cpu: 0, load: 0, rx: 0, tx: 0, aw: 0, ws: 0, wn: 0, wh: 0 };
+        for (var i = hist.length - 1; i >= 0 && hist[i][0] > m - mins; i--) {
+            var b = hist[i];
+            s.mins++; s.n += b[1]; s.cpu += b[2]; s.load += b[3]; s.rx += b[4]; s.tx += b[5]; s.aw += b[6];
+            if (b[8]) { s.ws += b[7]; s.wn += b[8]; s.wh += (b[7] / b[8]) * b[6] / 3600; }
+        }
+        return s;
+    }
+
+    // Averages are over the time the TV was awake, not counting standby.
+    function summarize(now) {
+        var wins = [['1h', 60], ['24h', HISTORY_MIN]];
+        for (var i = 0; i < wins.length; i++) {
+            var k = wins[i][0], s = windowStats(wins[i][1], now);
+            put('cpu_avg_' + k + '_percent', s.n ? round(s.cpu / s.n, 1) : null);
+            put('load_avg_' + k, s.n ? round(s.load / s.n, 2) : null);
+            put('net_rx_avg_' + k + '_mbps', s.aw ? round(s.rx * 8 / 1e6 / s.aw, 2) : null);
+            put('net_tx_avg_' + k + '_mbps', s.aw ? round(s.tx * 8 / 1e6 / s.aw, 2) : null);
+            put('net_rx_' + k + '_mb', round(s.rx / 1048576, 1));
+            put('net_tx_' + k + '_mb', round(s.tx / 1048576, 1));
+            put('power_avg_' + k + '_w', s.wn ? round(s.ws / s.wn, 1) : null);
+            put('energy_' + k + '_wh', s.wn ? round(s.wh, 1) : null);
+            if (k === '1h') put('awake_1h_min', round(s.aw / 60, 0));
+            else { put('awake_24h_h', round(s.aw / 3600, 1)); put('history_minutes', s.mins); }
+        }
+        if (power.w === null || now - power.t >= POWER_FRESH_MS) delete stats.power_w;
+    }
+
+    function loadHistory() {
+        safe('history_file', function () {
+            if (!fs.existsSync(HISTORY)) return;
+            var d = JSON.parse(readText(HISTORY)), m = Math.floor(Date.now() / 60000);
+            if (!d || d.v !== 1 || !Array.isArray(d.b)) return;
+            hist = d.b.filter(function (b) { return Array.isArray(b) && b.length === 9 && b[0] > m - HISTORY_MIN && b[0] <= m; });
+        });
+    }
+
+    function saveHistory() {
+        safe('history_file', function () {
+            var out = hist.map(function (b) {
+                return [b[0], b[1], round(b[2], 1), round(b[3], 2), b[4], b[5], round(b[6], 1), round(b[7], 1), b[8]];
+            });
+            fs.writeFileSync(HISTORY, JSON.stringify({ v: 1, b: out }));
+        });
+    }
+
+    // POST /power?watts=87.5: a smart plug's reading, pushed by Home Assistant. The TV can't measure its own power.
+    function setPower(query, res) {
+        var w = parseFloat(query.watts);
+        if (!(w >= 0 && w < 5000)) return send(res, 400, { error: 'watts must be a number from 0 to 5000' });
+        power = { w: w, t: Date.now() };
+        stats.power_w = round(w, 1);
+        stats.power_updated = new Date().toISOString();
+        send(res, 200, { power_w: stats.power_w });
+    }
+
     function sampleFast() {
         stats.updated = new Date().toISOString();
         sampleCpuMem();
@@ -452,6 +584,7 @@ var __tvStatsGlobal = this;
         sampleNetwork();
         sampleProcesses();
         sampleTizenFast();
+        record();
     }
 
     // ---------- self-update ----------
@@ -519,6 +652,7 @@ var __tvStatsGlobal = this;
         if (path === '/stats' || path === '/') return send(res, 200, stats);
         if (path === '/jellyfin/server' && req.method === 'POST') return setJellyfin(query, res);
         if (path === '/tizenbrew/modules' && req.method === 'POST') return editModules(query, res);
+        if (path === '/power' && req.method === 'POST') return setPower(query, res);
         if (path === '/jellyfin') {
             return findJellyfin(function (url) {
                 if (!url) return sendJellyfinPage(res);
@@ -540,10 +674,11 @@ var __tvStatsGlobal = this;
                 });
             });
         }
-        send(res, 404, { error: 'not found', endpoints: ['GET /stats', 'GET /jellyfin', 'GET /jellyfin/server', 'POST /jellyfin/server?url=', 'POST /tizenbrew/modules?add=&remove=', 'POST /update'] });
+        send(res, 404, { error: 'not found', endpoints: ['GET /stats', 'GET /jellyfin', 'GET /jellyfin/server', 'POST /jellyfin/server?url=', 'POST /tizenbrew/modules?add=&remove=', 'POST /power?watts=', 'POST /update'] });
     }
 
     function start() {
+        loadHistory();
         ensureAutostart();
         findJellyfin(function () {});
         sampleFast();
@@ -551,6 +686,7 @@ var __tvStatsGlobal = this;
         timers.push(setInterval(sampleFast, SAMPLE_MS));
         timers.push(setInterval(sampleTizenSlow, SLOW_MS));
         timers.push(setInterval(ensureAutostart, 600000));
+        timers.push(setInterval(saveHistory, HISTORY_SAVE_MS));
         timers.push(setInterval(checkForUpdate, UPDATE_CHECK_MS));
         timers.push(setTimeout(checkForUpdate, 120000));
         server = http.createServer(handle);
@@ -564,6 +700,7 @@ var __tvStatsGlobal = this;
 
     // Stops sampling and frees the port, so a new version can take over.
     function stop(cb) {
+        saveHistory();   // the next version (self-update) loads it
         for (var i = 0; i < timers.length; i++) { clearInterval(timers[i]); clearTimeout(timers[i]); }
         timers = [];
         if (!server) return cb();
