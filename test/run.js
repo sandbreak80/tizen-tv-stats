@@ -203,6 +203,21 @@ cdn.listen(0, '127.0.0.1', async () => {
     assert.strictEqual(r.body.updating, false);
     log('no update when already on the newest release');
 
+    let exits = 0;
+    const realExit = process.exit;
+    tizen.application.getCurrentApplication = () => ({ exit() { exits += 1; } });
+    process.exit = () => { exits += 10; };
+    r = await get('/tizenbrew/restart', 'POST');
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.restarting, true);
+    await wait(2500);
+    process.exit = realExit;
+    assert.strictEqual(exits, 11, 'asked Tizen to end the service, then process.exit as a fallback');
+    let closed = false;
+    try { await get('/stats'); } catch (e) { closed = true; }
+    assert.ok(closed, 'port 8099 closed');
+    log('POST /tizenbrew/restart saves history, frees the port and ends the service');
+
     console.log('all tests passed');
     process.exit(0);
   } catch (e) {

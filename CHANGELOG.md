@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.5.0 (2026-12-18)
+- `POST /tizenbrew/restart` ends TizenBrew's service (after saving history). TizenBrew keeps its module list and each module's code from when its service started, through standby, so module updates used to need the TV unplugged. Now the next time TizenBrew opens, it starts a fresh service with current code, and TV Stats starts with it.
+
 ## 1.4.0 (2026-12-18)
 - 1 h and 24 h averages, kept per minute and saved to `/home/owner/share/tv-stats-history.json` every 15 minutes and before an update, so they survive updates and cold boots: `cpu_avg_1h_percent`, `cpu_avg_24h_percent`, `load_avg_1h`, `load_avg_24h`, `net_rx_avg_1h_mbps`, `net_tx_avg_1h_mbps`, `net_rx_avg_24h_mbps`, `net_tx_avg_24h_mbps`, `net_rx_1h_mb`, `net_tx_1h_mb`, `net_rx_24h_mb`, `net_tx_24h_mb`, `awake_1h_min`, `awake_24h_h`, `history_minutes`. Averages cover the time the TV was awake; standby doesn't count.
 - Power: the TV can't measure its own draw, so `POST /power?watts=` takes a smart plug's reading (for example from Home Assistant). New fields `power_w` (for 5 minutes after a reading), `power_avg_1h_w`, `power_avg_24h_w`, `energy_1h_wh`, `energy_24h_wh`.

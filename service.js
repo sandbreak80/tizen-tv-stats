@@ -20,7 +20,7 @@ var __tvStatsGlobal = this;
     var url = require('url');
     var querystring = require('querystring');
 
-    var VERSION = '1.4.0';
+    var VERSION = '1.5.0';
     var REPO = 'sandbreak80/tizen-tv-stats';
     var ENV = (typeof process !== 'undefined' && process.env) || {};   // overrides are for tests only
     var PORT = parseInt(ENV.TV_STATS_PORT, 10) || 8099;
@@ -635,6 +635,22 @@ var __tvStatsGlobal = this;
         });
     }
 
+    // ---------- restart TizenBrew's service ----------
+    // TizenBrew reads its module list and each module's code once, when its service starts, and
+    // keeps them while that service runs, which is through TV standby. Ending the service makes
+    // TizenBrew start a fresh one, with current module code, the next time it opens (its app
+    // starts the service when it can't reach it). TV Stats starts again with it.
+    function restartTizenBrew(res) {
+        send(res, 200, { restarting: true, note: "TizenBrew's service is stopping. Open TizenBrew to start it again with current module code." });
+        setTimeout(function () {
+            stop(function () {
+                var t = typeof tizen !== 'undefined' ? tizen : G.tizen;
+                try { t.application.getCurrentApplication().exit(); } catch (e) {}
+                setTimeout(function () { process.exit(0); }, 1500);   // if Tizen didn't end it
+            });
+        }, 300);
+    }
+
     // ---------- HTTP ----------
     function send(res, code, obj) {
         res.writeHead(code, {
@@ -653,6 +669,7 @@ var __tvStatsGlobal = this;
         if (path === '/jellyfin/server' && req.method === 'POST') return setJellyfin(query, res);
         if (path === '/tizenbrew/modules' && req.method === 'POST') return editModules(query, res);
         if (path === '/power' && req.method === 'POST') return setPower(query, res);
+        if (path === '/tizenbrew/restart' && req.method === 'POST') return restartTizenBrew(res);
         if (path === '/jellyfin') {
             return findJellyfin(function (url) {
                 if (!url) return sendJellyfinPage(res);
@@ -674,7 +691,7 @@ var __tvStatsGlobal = this;
                 });
             });
         }
-        send(res, 404, { error: 'not found', endpoints: ['GET /stats', 'GET /jellyfin', 'GET /jellyfin/server', 'POST /jellyfin/server?url=', 'POST /tizenbrew/modules?add=&remove=', 'POST /power?watts=', 'POST /update'] });
+        send(res, 404, { error: 'not found', endpoints: ['GET /stats', 'GET /jellyfin', 'GET /jellyfin/server', 'POST /jellyfin/server?url=', 'POST /tizenbrew/modules?add=&remove=', 'POST /power?watts=', 'POST /tizenbrew/restart', 'POST /update'] });
     }
 
     function start() {
