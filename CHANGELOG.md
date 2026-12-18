@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 (2026-12-18)
+- `POST /jellyfin/server?url=https://jf.example.com` saves a Jellyfin address on the TV (in `/home/owner/share/tv-stats-jellyfin.json`), after checking that a Jellyfin server answers there. `/jellyfin` uses it before scanning the local network, for TVs that have no server on their own network. `?url=` with nothing clears it. New field `jellyfin_server_source` (`saved` or `lan`).
+- `POST /tizenbrew/modules?add=…&remove=…` edits TizenBrew's module list from the LAN, so a TV can be set up without typing on it. It only accepts this author's modules (`gh/sandbreak80/*`) and stock TizenTube (`npm/@foxreis/tizentube`), and TV Stats can't remove itself. TizenBrew reads the list when its service starts, so restart the TV afterwards.
+
 ## 1.2.0 (2026-12-03)
 - `GET /jellyfin` finds a Jellyfin server on the TV's own /24 (port 8096) and redirects to its web app. `GET /jellyfin/server` shows what it found.
 - Adds the companion module `gh/sandbreak80/tizen-jellyfin-lan` to TizenBrew's module list. That module opens `/jellyfin` and starts Quick Connect on the sign-in page.

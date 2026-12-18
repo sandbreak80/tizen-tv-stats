@@ -186,6 +186,19 @@ Only this repository's tagged releases are ever loaded. `/update` takes no input
 
 jsDelivr caches `@latest` for up to 12 hours. Releases are tagged `vX.Y.Z`, and after tagging, purging `https://purge.jsdelivr.net/gh/sandbreak80/tizen-tv-stats@latest/package.json` makes the new version visible at once.
 
+## Setting up a TV from your computer
+Typing on a TV with the remote is slow, so once TV Stats runs, the rest can be set from any computer on the same network:
+
+```bash
+# Jellyfin server for a TV with no server on its own network (checked before it's saved)
+curl -X POST "http://<tv-ip>:8099/jellyfin/server?url=https://jellyfin.example.com"
+
+# Swap stock TizenTube for tizentube-exit (Back returns to TizenBrew's menu)
+curl -X POST "http://<tv-ip>:8099/tizenbrew/modules?add=gh/sandbreak80/tizentube-exit&remove=npm/@foxreis/tizentube"
+```
+
+TizenBrew reads its module list when its service starts, so restart the TV (unplug it for 30 s) after changing modules. The module endpoint only accepts `gh/sandbreak80/*` modules and `npm/@foxreis/tizentube`.
+
 ## Troubleshooting
 | Symptom | Check |
 |---|---|
@@ -199,7 +212,7 @@ jsDelivr caches `@latest` for up to 12 hours. Releases are tagged `vX.Y.Z`, and 
 | An old version keeps running | `curl -X POST http://<tv-ip>:8099/update`, or check `latest_version` and `errors.update` in `/stats`. |
 
 ## Security
-- The service listens on your LAN without authentication and is read-only, apart from `POST /update`, which can only load this repository's newest release. Don't expose port 8099 to the internet.
+- The service listens on your LAN without authentication. It can change three things, all limited: `POST /update` can only load this repository's newest release, `POST /tizenbrew/modules` can only add or remove this author's modules and stock TizenTube, and `POST /jellyfin/server` only saves an address where a Jellyfin server answers. Anyone on your LAN can use them, so don't expose port 8099 to the internet.
 - The stats include the Wi-Fi network name, the TV's IP and its running apps. Anyone on your LAN can read them.
 - The self-update runs code from this repository, the same way TizenBrew itself loads modules.
 

@@ -71,6 +71,13 @@ const cdn = http.createServer((req, res) => {
 
 process.env.TV_STATS_PORT = String(PORT);
 process.env.TV_STATS_CONFIG = CONFIG;
+process.env.TV_STATS_JELLYFIN_SAVED = path.join(tmp, 'tv-stats-jellyfin.json');
+
+// 5. A stand-in Jellyfin server (its public info page is all TV Stats reads).
+const jfServer = http.createServer((req, res) => {
+  if (req.url === '/System/Info/Public') return res.end(JSON.stringify({ Id: 'abc', ServerName: 'test-jf', ProductName: 'Jellyfin Server' }));
+  res.statusCode = 404; res.end();
+});
 
 function get(p, method) {
   return new Promise((resolve, reject) => {
@@ -81,6 +88,11 @@ function get(p, method) {
   });
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+function raw(p) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: PORT, path: p }, (res) => { res.resume(); resolve({ status: res.statusCode, location: res.headers.location }); }).on('error', reject);
+  });
+}
 
 cdn.listen(0, '127.0.0.1', async () => {
   process.env.TV_STATS_UPDATE_BASE = 'http://127.0.0.1:' + cdn.address().port + '/repo';
@@ -120,6 +132,38 @@ cdn.listen(0, '127.0.0.1', async () => {
     assert.deepStrictEqual(s.tizenbrew_modules, ['npm/@foxreis/tizentube', 'gh/sandbreak80/tizen-tv-stats', 'gh/sandbreak80/tizen-jellyfin-lan']);
     assert.deepStrictEqual(cfg.modules, s.tizenbrew_modules);
     log('service autolaunch setting repaired into a list, keeping the existing entry');
+
+    // Saved Jellyfin address (for a TV with no server on its own network).
+    await new Promise((ok) => jfServer.listen(0, '127.0.0.1', ok));
+    const jfUrl = 'http://127.0.0.1:' + jfServer.address().port;
+    r = await get('/jellyfin/server?url=' + encodeURIComponent(jfUrl + '/'), 'POST');
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.strictEqual(r.body.saved, jfUrl);
+    assert.strictEqual(r.body.name, 'test-jf');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(process.env.TV_STATS_JELLYFIN_SAVED, 'utf8')), { url: jfUrl });
+    r = await raw('/jellyfin');
+    assert.strictEqual(r.status, 302);
+    assert.strictEqual(r.location, jfUrl + '/web/index.html');
+    r = await get('/stats');
+    assert.strictEqual(r.body.jellyfin_server_source, 'saved');
+    r = await get('/jellyfin/server?url=' + encodeURIComponent('ftp://x'), 'POST');
+    assert.strictEqual(r.status, 400);
+    r = await get('/jellyfin/server?url=' + encodeURIComponent('http://127.0.0.1:1'), 'POST');
+    assert.strictEqual(r.status, 422);
+    log('POST /jellyfin/server saves a checked address, and /jellyfin redirects to it');
+
+    // Module list edits, limited to this author's modules and stock TizenTube.
+    r = await get('/tizenbrew/modules?add=gh/sandbreak80/tizentube-exit&remove=npm/@foxreis/tizentube', 'POST');
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    const cfg2 = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+    assert.deepStrictEqual(cfg2.modules, ['gh/sandbreak80/tizen-tv-stats', 'gh/sandbreak80/tizen-jellyfin-lan', 'gh/sandbreak80/tizentube-exit']);
+    assert.deepStrictEqual(cfg2.autoLaunchServiceList, ['sandbreak80/tizen-tv-stats']);
+    r = await get('/tizenbrew/modules?add=gh/someone/else', 'POST');
+    assert.strictEqual(r.status, 400);
+    r = await get('/tizenbrew/modules?remove=gh/sandbreak80/tizen-tv-stats', 'POST');
+    assert.strictEqual(r.status, 400);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(CONFIG, 'utf8')).modules, cfg2.modules);
+    log('POST /tizenbrew/modules swaps TizenTube for tizentube-exit and refuses other modules');
 
     r = await get('/nope');
     assert.strictEqual(r.status, 404);

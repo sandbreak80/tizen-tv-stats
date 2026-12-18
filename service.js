@@ -17,8 +17,10 @@ var __tvStatsGlobal = this;
     var os = require('os');
     var fs = require('fs');
     var vm = require('vm');
+    var url = require('url');
+    var querystring = require('querystring');
 
-    var VERSION = '1.2.0';
+    var VERSION = '1.3.0';
     var REPO = 'sandbreak80/tizen-tv-stats';
     var ENV = (typeof process !== 'undefined' && process.env) || {};   // overrides are for tests only
     var PORT = parseInt(ENV.TV_STATS_PORT, 10) || 8099;
@@ -30,6 +32,10 @@ var __tvStatsGlobal = this;
     var TOP_N = 5;
     var JELLYFIN_MODULE = 'gh/sandbreak80/tizen-jellyfin-lan';   // companion module, registered below
     var JELLYFIN_PORT = parseInt(ENV.TV_STATS_JELLYFIN_PORT, 10) || 8096;
+    // A Jellyfin address set from the LAN (POST /jellyfin/server), for TVs with no server on their own network.
+    var JELLYFIN_SAVED = ENV.TV_STATS_JELLYFIN_SAVED || '/home/owner/share/tv-stats-jellyfin.json';
+    // Modules the LAN may add or remove (POST /tizenbrew/modules): this author's modules and stock TizenTube.
+    var MANAGED_MODULE = /^(gh\/sandbreak80\/[A-Za-z0-9._-]+|npm\/@foxreis\/tizentube)$/;
 
     var stats = { version: VERSION, started: new Date().toISOString(), errors: {} };
     var timers = [];
@@ -123,17 +129,25 @@ var __tvStatsGlobal = this;
         return out;
     }
 
-    function probeJellyfin(host, cb) {
+    function probeJellyfin(host, cb) { probeJellyfinUrl('http://' + host + ':' + JELLYFIN_PORT, cb); }
+
+    // base: a server address like http://10.0.0.5:8096 or https://jf.example.com
+    function probeJellyfinUrl(base, cb) {
         var done = false;
         function finish(r) { if (!done) { done = true; cb(r); } }
-        var req = http.get({ host: host, port: JELLYFIN_PORT, path: '/System/Info/Public' }, function (res) {
+        var u = url.parse(base + '/System/Info/Public');
+        var secure = u.protocol === 'https:';
+        // Only checks that a Jellyfin server answers. The TV's browser does the real TLS check when it
+        // opens the page; Node 4 on 2017 TVs predates today's root certificates.
+        var opts = { host: u.hostname, port: u.port || (secure ? 443 : 80), path: u.path, rejectUnauthorized: false };
+        var req = (secure ? https : http).get(opts, function (res) {
             var body = '';
             res.on('data', function (c) { if (body.length < 8192) body += c; });
             res.on('end', function () {
                 try {
                     var j = JSON.parse(body);
                     if (j && j.Id && /jellyfin/i.test(j.ProductName || 'Jellyfin')) {
-                        return finish({ url: 'http://' + host + ':' + JELLYFIN_PORT, name: j.ServerName || host });
+                        return finish({ url: base, name: j.ServerName || u.hostname });
                     }
                 } catch (e) { /* not Jellyfin */ }
                 finish(null);
@@ -149,18 +163,32 @@ var __tvStatsGlobal = this;
         jf.scanning = true;
         function reply() {
             jf.scanning = false; jf.scanned = new Date().toISOString();
+            jf.triedSaved = false;
             stats.jellyfin_server = jf.url; stats.jellyfin_server_name = jf.name;
+            stats.jellyfin_server_source = jf.url ? jf.source : null;
             var w = jf.waiters; jf.waiters = [];
             for (var i = 0; i < w.length; i++) w[i](jf.url);
         }
         // A known server that still answers wins.
         if (jf.url) {
-            return probeJellyfin(jf.url.replace(/^http:\/\//, '').split(':')[0], function (r) {
+            return probeJellyfinUrl(jf.url, function (r) {
                 if (r) return reply();
                 jf.url = null; jf.scanning = false; var w = jf.waiters; jf.waiters = [];
                 for (var i = 0; i < w.length; i++) findJellyfin(w[i]);
             });
         }
+        var saved = savedJellyfin();
+        if (saved && !jf.triedSaved) {
+            jf.triedSaved = true;   // try it once per scan; reset below so a later request tries again
+            return probeJellyfinUrl(saved, function (r) {
+                jf.scanning = false;
+                if (r) { jf.url = r.url; jf.name = r.name; jf.source = 'saved'; }
+                var w = jf.waiters; jf.waiters = [];
+                for (var i = 0; i < w.length; i++) findJellyfin(w[i]);
+            });
+        }
+        jf.triedSaved = false;
+        jf.source = 'lan';
         var hosts = [];
         localSubnets().forEach(function (b) { for (var i = 1; i < 255; i++) hosts.push(b + '.' + i); });
         var next = 0, active = 0, found = false;
@@ -177,6 +205,54 @@ var __tvStatsGlobal = this;
             }
         }
         pump();
+    }
+
+    function savedJellyfin() {
+        try { return JSON.parse(readText(JELLYFIN_SAVED)).url || null; } catch (e) { return null; }
+    }
+
+    // POST /jellyfin/server?url=https://jf.example.com saves an address (after checking a Jellyfin
+    // server answers there); ?url= with nothing clears it.
+    function setJellyfin(query, res) {
+        var u = String(query.url || '').replace(/\/+$/, '');
+        if (!u) {
+            try { fs.unlinkSync(JELLYFIN_SAVED); } catch (e) { /* none saved */ }
+            if (jf.source === 'saved') { jf.url = null; jf.name = null; }
+            return send(res, 200, { saved: null });
+        }
+        if (!/^https?:\/\/[^\/\s?#]+(\/[^\s?#]*)?$/.test(u)) return send(res, 400, { error: 'url must be http(s)://host[:port][/path]' });
+        probeJellyfinUrl(u, function (r) {
+            if (!r) return send(res, 422, { error: 'no Jellyfin server answered at ' + u });
+            try { fs.writeFileSync(JELLYFIN_SAVED, JSON.stringify({ url: u })); } catch (e) { return send(res, 500, { error: String(e.message || e) }); }
+            jf.url = r.url; jf.name = r.name; jf.source = 'saved';
+            stats.jellyfin_server = jf.url; stats.jellyfin_server_name = jf.name; stats.jellyfin_server_source = 'saved';
+            send(res, 200, { saved: u, name: r.name });
+        });
+    }
+
+    // POST /tizenbrew/modules?add=gh/sandbreak80/x&remove=npm/@foxreis/tizentube edits TizenBrew's
+    // module list. Limited to MANAGED_MODULE, and this module can't remove itself. TizenBrew reads the
+    // list when its service starts, so changes show after the TV restarts.
+    function editModules(query, res) {
+        var add = [].concat(query.add || []), remove = [].concat(query.remove || []), all = add.concat(remove), i;
+        for (i = 0; i < all.length; i++) {
+            if (!MANAGED_MODULE.test(all[i])) return send(res, 400, { error: 'not a module this endpoint manages: ' + all[i] });
+            if (remove.indexOf(all[i]) >= 0 && all[i].indexOf(REPO) >= 0) return send(res, 400, { error: 'TV Stats cannot remove itself' });
+        }
+        try {
+            var cfg = JSON.parse(readText(CONFIG));
+            var mods = (cfg.modules || []).filter(function (m) { return remove.indexOf(m) < 0; });
+            for (i = 0; i < add.length; i++) if (mods.indexOf(add[i]) < 0) mods.push(add[i]);
+            var names = remove.map(function (m) { return m.replace(/^(npm|gh)\//, ''); });
+            if (Array.isArray(cfg.autoLaunchServiceList)) {
+                cfg.autoLaunchServiceList = cfg.autoLaunchServiceList.filter(function (n) { return names.indexOf(n) < 0; });
+            }
+            if (cfg.autoLaunchModule && remove.indexOf(cfg.autoLaunchModule) >= 0) cfg.autoLaunchModule = '';
+            cfg.modules = mods;
+            fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 4));
+            stats.tizenbrew_modules = mods;
+            send(res, 200, { modules: mods, note: 'TizenBrew loads the list when its service starts: restart the TV to apply' });
+        } catch (e) { send(res, 500, { error: String(e.message || e) }); }
     }
 
     function sendJellyfinPage(res) {
@@ -439,7 +515,10 @@ var __tvStatsGlobal = this;
 
     function handle(req, res) {
         var path = (req.url || '/').split('?')[0];
+        var query = querystring.parse((req.url || '').split('?')[1] || '');
         if (path === '/stats' || path === '/') return send(res, 200, stats);
+        if (path === '/jellyfin/server' && req.method === 'POST') return setJellyfin(query, res);
+        if (path === '/tizenbrew/modules' && req.method === 'POST') return editModules(query, res);
         if (path === '/jellyfin') {
             return findJellyfin(function (url) {
                 if (!url) return sendJellyfinPage(res);
@@ -461,7 +540,7 @@ var __tvStatsGlobal = this;
                 });
             });
         }
-        send(res, 404, { error: 'not found', endpoints: ['GET /stats', 'GET /jellyfin', 'GET /jellyfin/server', 'POST /update'] });
+        send(res, 404, { error: 'not found', endpoints: ['GET /stats', 'GET /jellyfin', 'GET /jellyfin/server', 'POST /jellyfin/server?url=', 'POST /tizenbrew/modules?add=&remove=', 'POST /update'] });
     }
 
     function start() {
